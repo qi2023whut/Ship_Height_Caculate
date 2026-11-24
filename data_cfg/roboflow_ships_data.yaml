@@ -1,0 +1,30 @@
+# data_cfg/roboflow_ships_data.yaml
+# 船舶检测数据集（Roboflow 导出版）—— 数据量更大，可单独训练或与 our_ships_data.yaml 合并
+#
+# 数据位置：
+#   data/ship/
+#   ├─ train/{images,labels}   (~4900 张)
+#   ├─ valid/{images,labels}   (~1400 张)
+#   └─ test/{images,labels}    (~700 张)
+#
+# 用法：
+#   python training/train.py --data data_cfg/roboflow_ships_data.yaml --name ship_train_rf
+#
+# 来源：Roboflow Universe（ship-hgewo v1, CC BY 4.0），原始 data.yaml 见
+#       data/ship/data.yaml
+
+path: ../data/ship
+
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 1
+names: ['ship']
+
+roboflow:
+  workspace: test-jxt1e
+  project: ship-hgewo
+  version: 1
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/test-jxt1e/ship-hgewo/dataset/1

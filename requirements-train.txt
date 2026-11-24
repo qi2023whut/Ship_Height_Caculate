@@ -1,0 +1,19 @@
+# requirements-train.txt
+# 训练环境依赖（与推理环境分开安装）
+#
+#   pip install -r requirements-train.txt
+#
+# GPU 版 PyTorch 请按自己的 CUDA 版本替换第一行，例如：
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+
+torch>=2.0
+torchvision>=0.15
+ultralytics>=8.3.163
+pyyaml
+opencv-python
+numpy
+matplotlib
+pandas
+scipy
+seaborn
+tqdm

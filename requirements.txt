@@ -1,0 +1,17 @@
+PyQt5
+qt-material
+ultralytics
+opencv-python
+numpy
+Pillow
+shapely
+onnxruntime
+rapidocr-onnxruntime
+openpyxl
+matplotlib
+pyclipper
+PyYAML
+ruamel.yaml
+scipy
+psutil
+lap

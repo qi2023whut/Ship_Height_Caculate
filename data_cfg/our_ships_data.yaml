@@ -1,0 +1,25 @@
+# data_cfg/our_ships_data.yaml
+# 船舶检测数据集配置（YOLO 格式）—— 本项目训练的唯一权威配置
+#
+# 说明：
+#   * 本文件由原先放在 ultralytics/cfg/datasets/mydata.yaml 的配置迁移而来，
+#     并把绝对路径 D:\YOLO_XQQ\... 改成相对路径，换机器/换目录也能直接用。
+#   * ultralytics 库目录保持「官方原样」，本项目的自定义配置统一放 data_cfg/。
+#   * path 相对本文件所在目录解析，实际数据放在项目根目录的 data/ 内（data/ 不入 git）。
+#   * 训练请通过 training/train.py 等脚本使用本文件，它们会把相对路径解析成绝对路径
+#     并生成 .resolved.yaml；直接把本文件丢给 ultralytics 原生命令，路径解析规则不同。
+#
+# 数据位置：
+#   data/MyShip/
+#   ├─ train/{images,labels}
+#   ├─ valid/{images,labels}
+#   └─ test/{images,labels}
+
+path: ../data/MyShip
+
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 1
+names: ['ship']
