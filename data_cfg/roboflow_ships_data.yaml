@@ -10,8 +10,7 @@
 # 用法：
 #   python training/train.py --data data_cfg/roboflow_ships_data.yaml --name ship_train_rf
 #
-# 来源：Roboflow Universe（ship-hgewo v1, CC BY 4.0），原始 data.yaml 见
-#       data/ship/data.yaml
+# 来源：Roboflow Universe（ship-hgewo v1, CC BY 4.0）
 
 path: ../data/ship
 

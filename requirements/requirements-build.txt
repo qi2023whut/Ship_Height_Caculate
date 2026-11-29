@@ -1,0 +1,9 @@
+# requirements/requirements-build.txt
+# 打包依赖 —— 主程序依赖 + PyInstaller
+#
+#   pip install -r requirements/requirements-build.txt
+#
+# 说明：pip 按本文件所在目录解析 -r 的相对路径，所以下面这行指向同目录的 requirements.txt。
+
+-r requirements.txt
+pyinstaller

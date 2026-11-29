@@ -4,6 +4,7 @@
 适用于面试答辩场景，涵盖超分辨率重建、光流法优化边缘提取等技术原理与实现细节
 """
 import os
+import sys
 from docx import Document
 from docx.shared import Inches, Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -124,7 +125,7 @@ def create_document():
         '    2.2 双三次插值（Bicubic Interpolation）',
         '    2.3 Lanczos重采样',
         '    2.4 区域插值（INTER_AREA）',
-        '    2.5 深度学习超分辨率（预留接口）',
+        '    2.5 深度学习超分辨率（ONNX / RRDBNet 真实推理）',
         '    2.6 质量评价体系',
         '    2.7 双通道处理策略',
         '    2.8 关键代码解析',
@@ -151,8 +152,7 @@ def create_document():
         '    5.3 相机参数解析',
         '    5.4 误差改正体系',
         '    5.5 船舶姿态误差改正（ORB特征匹配）',
-        '    5.6 镜头畸变改正（Brown-Conrady模型）',
-        '    5.7 面试高频问题',
+        '    5.6 面试高频问题',
         '六、OCR参数识别模块',
         '    6.1 OSD参数OCR识别',
         '    6.2 RapidOCR后端',
@@ -184,7 +184,7 @@ def create_document():
         ('水面光线干扰', '光照反射、波浪、雾霾等恶劣天气条件影响图像质量'),
         ('边缘模糊', '远距离成像导致船舶边缘模糊，影响水线定位精度'),
         ('实时性要求', '需要处理视频流，对算法执行效率有较高要求'),
-        ('多源误差改正', '综合改正相机倾角、镜头畸变、大气折射等系统误差'),
+        ('多源误差改正', '综合改正边缘定位误差与船舶姿态误差，并量化随机误差'),
     ]
     for title, desc in challenges:
         p = doc.add_paragraph()
@@ -213,7 +213,7 @@ def create_document():
         '    ↓',
         '⑥ 单目视觉高度计算（基于三角测高公式）',
         '    ↓',
-        '⑦ 多源误差改正（姿态/倾角/畸变/随机误差）',
+        '⑦ 误差改正（边缘 / 船舶姿态 / 随机）',
         '    ↓',
         '⑧ 结果绘制与输出',
     ]
@@ -229,9 +229,9 @@ def create_document():
         ['optical_flow.py', '光流法边缘优化', 'Farneback光流 + 水线检测 + EMA时序滤波'],
         ['image_enhancement.py', '图像增强', '去雾/CLAHE/去噪/锐化'],
         ['detector.py', '船舶检测与测高', 'YOLO11检测 + 三角测高 + 坐标映射'],
-        ['error_correction.py', '误差改正', '姿态/倾角/畸变/随机四维改正'],
+        ['correction/', '误差改正', '边缘/船舶姿态/随机三类改正'],
         ['params_parser.py', '相机参数解析', '内参矩阵计算/FOV推导'],
-        ['image_param_recognizer.py', 'OCR参数识别', 'RapidOCR + OSD文本提取'],
+        ['ocr/recognizer.py', 'OCR参数识别', 'ROI 切分 + RapidOCR + OSD 文本解析'],
         ['integrated_distance_calculator.py', 'AIS距离计算', 'Haversine + 时间插值'],
     ]
     add_table_with_data(doc, ['模块文件', '功能', '核心技术'], modules)
@@ -334,30 +334,48 @@ def create_document():
         '在本项目中，区域插值作为第三种备选方案，在需要更强平滑效果时使用。'
     )
 
-    doc.add_heading('2.5 深度学习超分辨率（预留接口）', level=2)
+    doc.add_heading('2.5 深度学习超分辨率（ONNX / RRDBNet 真实推理）', level=2)
     doc.add_paragraph(
-        '项目预留了深度学习超分辨率接口（ESRGAN、SRGAN、EDSR、Real-ESRGAN），'
-        '当前使用双三次插值作为回退方案。'
+        '项目已实现**两条真实的深度学习超分推理路径**，不再是"预留接口"：'
     )
+    sr_points = [
+        '路径 A（ONNX）：用 cv2.dnn.readNetFromONNX 加载 .onnx 权重，'
+        'BGR→RGB→/255→NCHW→forward→RGB→BGR；'
+        '输入尺寸与倍率由内置的极简 protobuf 解析器直接从 .onnx 的 '
+        'graph.input / graph.output 读出（无需安装 onnx 包），'
+        '并能识别 ESRGAN 导出时内部补的 16 px padding（裁掉后与无 padding 模型逐像素一致）；',
+        '路径 B（PyTorch）：自实现 RRDBNet（ResidualDenseBlock → RRDB → RRDBNet），'
+        '权重键名与 Real-ESRGAN/BasicSR 官方格式一致（body.N.rdbK.convM），'
+        '官方 checkpoint 可 strict=True 直接加载；'
+        '网络结构（num_feat / num_block / num_grow_ch / scale）由张量形状反推；',
+        '分块推理 + 融合：分块尺寸 = 模型输入尺寸，步长 = 分块 − 重叠；'
+        '采用**可分离升余弦窗**融合（x 按列归一化、y 按行归一化），'
+        '并用滚动行缓冲避免 1080p×4 产生 400 MB 的浮点画布；',
+        '诚实降级：找不到权重时 available=False 并给出原因，'
+        'enhance() 回落到双三次插值，SRResult.method 如实报为 "bicubic"、'
+        'backend 报 "interpolation"，并带 fallback_reason —— 不谎报 esrgan。',
+    ]
+    for item in sr_points:
+        doc.add_paragraph(item, style='List Bullet')
 
-    doc.add_heading('2.5.1 预留接口设计', level=3)
+    doc.add_heading('2.5.1 关键接口', level=3)
     add_code_block(doc,
         'class DeepLearningSREnhancer:\n'
-        '    """深度学习超分辨率增强器（预留接口）"""\n'
+        '    """深度学习超分辨率增强器（ONNX / PyTorch 双后端）"""\n'
         '    def __init__(self, model_path=None, method="esrgan"):\n'
-        '        self.device = "cuda" if torch.cuda.is_available() else "cpu"\n'
+        '        self.available = False\n'
+        '        self.reason = ""\n'
+        '        self.backend = "interpolation"   # onnx / torch / interpolation\n'
+        '        self._load()\n'
         '    \n'
         '    def load_model(self):\n'
-        '        # ESRGAN加载示例：\n'
-        '        # model = RRDBNet(num_in_ch=3, num_out_ch=3,\n'
-        '        #                 num_feat=64, num_block=23,\n'
-        '        #                 num_grow_ch=32, scale=4)\n'
-        '        # model.load_state_dict(torch.load(self.model_path))\n'
-        '        pass\n'
+        '        # 优先 ONNX（cv2.dnn，无需 onnxruntime）；\n'
+        '        # 否则尝试 PyTorch RRDBNet（torch 为可选依赖，惰性导入）。\n'
+        '        ...\n'
         '    \n'
         '    def enhance(self, img, scale=4.0):\n'
-        '        # 当前回退到双三次插值\n'
-        '        return sr_enhancer.enhance(img, scale)'
+        '        # 有权重 → 真实推理；无权重 → 双三次插值并如实上报降级原因\n'
+        '        ...'
     )
 
     doc.add_heading('2.5.2 ESRGAN原理简介（面试扩展知识）', level=3)
@@ -374,24 +392,32 @@ def create_document():
     for item in esrgan_points:
         doc.add_paragraph(item, style='List Bullet')
     doc.add_paragraph(
-        '之所以预留ESRGAN而非其他方法，是因为ESRGAN在保持生成图像真实感方面表现优异，'
+        '之所以首选ESRGAN而非其他方法，是因为ESRGAN在保持生成图像真实感方面表现优异，'
         '特别适合监控场景中需要对远距离小目标进行高质量放大的需求。'
     )
 
     doc.add_heading('2.6 质量评价体系', level=2)
     doc.add_paragraph(
-        '项目实现了一套基于图像梯度和对比度的质量评分机制，用于评估超分辨率效果。'
+        '项目实现了一套基于**重建保真度**与**细节增益**的质量评分机制，用于评估超分辨率效果。'
     )
     doc.add_paragraph('质量评分公式：')
     add_code_block(doc,
-        '质量评分 = 0.6 × 梯度增强分 + 0.4 × 对比度增强分\n\n'
-        '梯度增强分 = min(1.0, (mean(gradient_SR) / mean(gradient_original) - 1) × 2)\n'
-        '对比度增强分 = min(1.0, (std(SR) / std(original) - 1) × 5)',
+        '质量评分 = 0.7 × 重建保真度(PSNR) + 0.3 × 细节增益\n\n'
+        '# 1) 重建保真度：把 SR 图缩回原尺寸再与原图算 PSNR\n'
+        'mse = mean((resize_back(SR) - original)²)\n'
+        'psnr = 20 × log10(255 / sqrt(mse))\n'
+        'psnr_score = clip((psnr - 20) / 20, 0, 1)      # 20 dB→0，40 dB→1\n\n'
+        '# 2) 细节增益：相对双线性基线的梯度能量提升\n'
+        'detail_score = clip((grad(SR) / grad(bilinear) - 1) × 2, 0, 1)',
         font_size=9
     )
     doc.add_paragraph(
-        '评分通过Sobel算子计算梯度幅值，比较超分辨率前后图像的梯度强度和对比度变化。'
-        '评分范围0~1，值越高表示增强效果越明显。'
+        '之所以不用"梯度/对比度相对原图提升多少"打分：'
+        '插值类超分本就不产生新细节，比值≈1 → 评分恒为 0；'
+        '去噪类增强反而会降低梯度能量。'
+        '改用 PSNR 保真度 + 相对双线性基线的细节增益后，'
+        '评分能真正区分算法（实测 bicubic 0.502 / lanczos 0.532）。'
+        '评分范围 0~1。'
     )
 
     doc.add_heading('2.7 双通道处理策略（关键设计）', level=2)
@@ -871,14 +897,20 @@ def create_document():
     )
 
     doc.add_heading('5.4 误差改正体系', level=2)
-    doc.add_paragraph('系统实现了四维误差改正，按处理顺序排列：')
+    doc.add_paragraph(
+        '系统只保留**两项参与测高改正**的误差改正，按处理顺序排列：'
+    )
     errors = [
-        ['船舶姿态误差', 'ShipAttitudeErrorCorrector', 'ORB特征匹配计算旋转矩阵', '±5%'],
-        ['相机倾角误差', 'CameraTiltErrorCorrector', '透视变换矩阵 H=K·R·K⁻¹', '±3%'],
-        ['镜头畸变误差', 'LensDistortionCorrector', 'Brown-Conrady畸变模型', '±2%'],
+        ['边缘误差 e1', '（分割 + 光流精化）', '轮廓检测 / 光流精化上下边缘', '±2%'],
+        ['船舶姿态误差 e2', 'ShipAttitudeErrorCorrector', 'ORB特征匹配计算旋转矩阵', '±5%'],
         ['随机误差', 'RandomErrorCorrector', '移动平均/指数加权滤波', '±1%'],
     ]
     add_table_with_data(doc, ['误差类型', '改正器', '核心技术', '影响幅度'], errors)
+    doc.add_paragraph(
+        '注：相机倾角（透视）与镜头畸变两项已整体移除 —— 二者的实现都依赖'
+        '写死的经验常数，没有标定依据，保留只会给测高结果引入来源不明的'
+        '系统偏差。终式相应简化为 H = (h + e1 + e2) · d / f。'
+    )
 
     doc.add_heading('5.5 船舶姿态误差改正（ORB特征匹配）', level=2)
     doc.add_paragraph(
@@ -962,28 +994,7 @@ def create_document():
         '更适合作为姿态估计的基准。近距离目标透视变形大，特征匹配误差也大。'
     )
 
-    doc.add_heading('5.6 镜头畸变改正（Brown-Conrady模型）', level=2)
-    doc.add_paragraph(
-        '镜头畸变是影响边缘测量精度的系统误差来源之一。项目实现了标准的Brown-Conrady畸变模型，'
-        '包括径向畸变和切向畸变两部分。'
-    )
-    doc.add_paragraph('径向畸变模型：')
-    add_code_block(doc,
-        "x' = x · (1 + k₁·r² + k₂·r⁴ + k₃·r⁶)\n"
-        "y' = y · (1 + k₁·r² + k₂·r⁴ + k₃·r⁶)\n\n"
-        '其中 r² = x² + y² 为归一化径向距离\n'
-        'k₁ > 0：枕形畸变（pincushion），k₁ < 0：桶形畸变（barrel）',
-        font_size=9
-    )
-    doc.add_paragraph('切向畸变模型：')
-    add_code_block(doc,
-        "x' = x + [2p₁·xy + p₂·(r² + 2x²)]\n"
-        "y' = y + [p₁·(r² + 2y²) + 2p₂·xy]\n\n"
-        '切向畸变主要由镜头安装倾斜（sensor与lens不平行）导致',
-        font_size=9
-    )
-
-    doc.add_heading('5.7 面试高频问题', level=2)
+    doc.add_heading('5.6 面试高频问题', level=2)
     qa_h = [
         ('单目测高的精度能达到多少？',
          '理论上，在精确标定相机参数和激光测距的条件下，'
@@ -1146,10 +1157,30 @@ def create_document():
         doc.add_paragraph(f'A: {a}')
 
     # ─── 保存文档 ───
-    output_path = r'D:\桌面\【薛琪琪】个人材料\15面试材料\船舶高度测量系统-技术实现方案详解.docx'
+    #
+    # 输出路径：命令行 `--output` 优先；否则写到仓库的 `docs/` 下。
+    #
+    # 原实现写死了 `D:\桌面\【薛琪琪】个人材料\...` 这类**他人机器上的绝对路径**，
+    # 在任何别的机器上都直接报错，而且把本机目录结构写进了代码。
+    output_path = os.path.join(
+        _project_root(), 'docs', '船舶高度测量系统-技术实现方案详解.docx')
+    for i, arg in enumerate(sys.argv):
+        if arg == '--output' and i + 1 < len(sys.argv):
+            output_path = sys.argv[i + 1]
+            break
+        if arg.startswith('--output='):
+            output_path = arg.split('=', 1)[1]
+            break
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     doc.save(output_path)
     print(f'文档已保存到: {output_path}')
     return output_path
+
+
+def _project_root() -> str:
+    """仓库根目录（本文件在 tools/ 下，往上两级）"""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 if __name__ == '__main__':

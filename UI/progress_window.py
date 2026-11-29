@@ -4,6 +4,8 @@ from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QProgressBar, QGraphic
 from PyQt5.QtCore import Qt, QSize
 from PyQt5.QtGui import QFont, QColor, QPalette
 
+from UI.style import DARK, FONT_STACK
+
 class ProgressWindow(QWidget):
     """
     智测千帆 - 系统启动进度窗口 (高级美化版)
@@ -33,13 +35,14 @@ class ProgressWindow(QWidget):
         self.container.setGraphicsEffect(shadow)
 
         # 获取背景图片路径
-        from Core.app_paths import get_resource_root
+        from Core.utils.app_paths import get_resource_root
         bg_path = os.path.join(get_resource_root(), "assets", "splash_bg.png").replace('\\', '/')
 
         # 3. 样式表 (应用动态背景图)
+        # 启动画面自带的深色主题（独立于主窗口样式表）
         self.container.setStyleSheet(f"""
             #container {{
-                background-color: #0a192f;
+                background-color: {DARK['window']};
                 border-image: url({bg_path}) 0 0 0 0 stretch stretch;
             }}
             QLabel {{
@@ -57,10 +60,10 @@ class ProgressWindow(QWidget):
         # --- 品牌标题区 ---
         # "智测千帆" 品牌名
         self.brand_label = QLabel("智测千帆")
-        brand_font = QFont("Microsoft YaHei", 24, QFont.Bold)
+        brand_font = QFont(FONT_STACK.split(",")[0].strip('"'), 24, QFont.Bold)
         self.brand_label.setFont(brand_font)
         self.brand_label.setAlignment(Qt.AlignCenter)
-        self.brand_label.setStyleSheet("color: #ffffff;") 
+        self.brand_label.setStyleSheet(f"color: {DARK['text']};")
         
         # 给标题添加文字阴影以提升在复杂背景上的可读性
         shadow_brand = QGraphicsDropShadowEffect(self)
@@ -75,10 +78,10 @@ class ProgressWindow(QWidget):
         # 软件全称 (副标题)
         self.title_label = QLabel("基于视觉感知的船舶水上高度测量软件")
         self.title_label.setWordWrap(True) # 允许折行，防止溢出被切断
-        title_font = QFont("Microsoft YaHei", 10, QFont.Weight(50))
+        title_font = QFont(FONT_STACK.split(",")[0].strip('"'), 11, QFont.Weight(50))
         self.title_label.setFont(title_font)
         self.title_label.setAlignment(Qt.AlignCenter)
-        self.title_label.setStyleSheet("color: #e2e8f0; margin-bottom: 5px;")
+        self.title_label.setStyleSheet(f"color: {DARK['text_secondary']}; margin-bottom: 5px;")
         
         shadow_title = QGraphicsDropShadowEffect(self)
         shadow_title.setBlurRadius(5)
@@ -94,9 +97,9 @@ class ProgressWindow(QWidget):
         # --- 状态与进度条 ---
         # 状态描述
         self.status_label = QLabel("系统核心引擎初始化中...")
-        status_font = QFont("Microsoft YaHei", 9)
+        status_font = QFont(FONT_STACK.split(",")[0].strip('"'), 10)
         self.status_label.setFont(status_font)
-        self.status_label.setStyleSheet("color: #cbd5e1;")
+        self.status_label.setStyleSheet(f"color: {DARK['text_secondary']};")
         layout.addWidget(self.status_label)
 
 
@@ -106,18 +109,16 @@ class ProgressWindow(QWidget):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setStyleSheet("""
-            QProgressBar {
-                background-color: rgba(241, 242, 246, 0.3);
-                border: 1px solid rgba(255,255,255,0.2);
+        self.progress_bar.setStyleSheet(f"""
+            QProgressBar {{
+                background-color: {DARK['separator']};
+                border: none;
                 border-radius: 4px;
-            }
-            QProgressBar::chunk {
-                background-color: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:0, 
-                                                stop:0 #00d4ff, stop:1 #ffffff);
+            }}
+            QProgressBar::chunk {{
+                background-color: {DARK['accent']};
                 border-radius: 3px;
-            }
-
+            }}
         """)
         layout.addWidget(self.progress_bar)
 

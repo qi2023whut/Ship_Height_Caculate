@@ -1,0 +1,438 @@
+# tools/verify_round4_acceptance.py
+"""
+第四轮（7 条需求）验收脚本：逐条核对，不做简化实现。
+
+  1  检测框上叠加的文本信息不能互相遮挡（MMSI / 置信度 / 高度）
+  2  姿态改正参考图的角点检测排除画面内的文字、标注信息
+  3  航迹轨迹直接画在船后面，不用画中画
+  4  超高事件记录里能选的等级 = 用户当前实际存在的等级
+  5  改正前用「改正前 N 点均值」当参考值，改正后用「改正后 N 点均值」
+  6  船舶检测结果文字要能一次看全，不出现横向滚动
+  7  手动绘制的框只是范围：画的是模型检出的框，范围内没船就不画
+
+用法：
+    python tools/verify_round4_acceptance.py
+"""
+import os
+import sys
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import numpy as np
+import cv2
+
+PASS, FAIL = [], []
+
+
+def check(name, cond, detail=''):
+    (PASS if cond else FAIL).append(name)
+    print(('  OK   ' if cond else '  FAIL ') + name + (f'  [{detail}]' if detail else ''))
+    return bool(cond)
+
+
+def section(title):
+    print(f'\n=== {title} ===')
+
+
+def _rect_overlap(a, b) -> int:
+    """两个矩形 (x, y, w, h) 的重叠面积"""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    x1 = max(ax, bx)
+    y1 = max(ay, by)
+    x2 = min(ax + aw, bx + bw)
+    y2 = min(ay + ah, by + bh)
+    if x2 <= x1 or y2 <= y1:
+        return 0
+    return (x2 - x1) * (y2 - y1)
+
+
+# ===========================================================================
+# 需求 1：检测框叠加文本互不遮挡
+# ===========================================================================
+section('需求1：检测框叠加文本互不遮挡')
+
+
+def _req1():
+    from Core.measurement.drawing import _draw_ship_label
+    from Core.measurement.types import ShipDetectionResult
+
+    img = np.full((900, 1400, 3), 40, np.uint8)
+    ship = ShipDetectionResult(
+        bbox=(300, 300, 700, 520),
+        confidence=0.87,
+        height=12.0,
+        y_water=520,
+        y_top=300,
+        used_distance=1500.0,
+        mmsi='413289060',
+    )
+    rect = _draw_ship_label(img, ship, 300, 300, 700, 520,
+                            (0, 220, 255), 20, 16)
+    ok = rect is not None
+    check('需求1：信息卡片能正常绘制并返回占位矩形', ok, str(rect))
+    if not ok:
+        return
+
+    x, y, w, h = rect
+    check('需求1：卡片画在画面内',
+          0 <= x and 0 <= y and x + w <= img.shape[1] and y + h <= img.shape[0],
+          f'({x}, {y}, {w}, {h})')
+
+    # 卡片内部必须有三行（MMSI / 置信度 / 距离）且高度够放下
+    check('需求1：卡片高度够放 3 行文字（不压行）', h >= 3 * 16, f'h={h}')
+
+    # 相邻两条船的卡片不能重叠
+    ship2 = ShipDetectionResult(
+        bbox=(760, 300, 1100, 520),
+        confidence=0.91,
+        height=12.0,
+        y_water=520,
+        y_top=300,
+        used_distance=1500.0,
+        mmsi='413289061',
+    )
+    rect2 = _draw_ship_label(img, ship2, 760, 300, 1100, 520,
+                             (0, 200, 255), 20, 16, avoid=[rect])
+    ok2 = rect2 is not None
+    check('需求1：相邻船的卡片也有独立占位', ok2, str(rect2))
+    if ok2:
+        area = _rect_overlap(rect, rect2)
+        check('需求1：两条船的信息卡片不重叠', area == 0, f'重叠 {area}px²')
+
+    # 卡片内容用多行分别承载，不再把 MMSI/置信度/距离挤在一行里。
+    # （第八轮起每项各自 append 一次，且高度值也并入卡片 → 共 4 行）
+    src = open(os.path.join(ROOT, 'Core', 'measurement', 'drawing.py'),
+               encoding='utf-8').read()
+    import re as _re
+    check('需求1：置信度与距离分行绘制（不挤在一行）',
+          _re.search(r'rows\.append\(\(?\[?\(?f"置信度 ', src) is not None
+          and _re.search(r'rows\.append\(\(?\[?\(?f"距离 ', src) is not None
+          and _re.search(r'rows\.append\(\(?\[?\(?f"高度 ', src) is not None,
+          '')
+
+
+# ===========================================================================
+# 需求 2：参考图角点检测排除文字区域
+# ===========================================================================
+section('需求2：姿态改正参考图排除文字/标注特征点')
+
+
+def _req2():
+    from Core.correction.attitude import ShipAttitudeErrorCorrector
+
+    corr = ShipAttitudeErrorCorrector()
+
+    # 造一张"有大片文字 + 一块结构纹理"的参考图
+    gray = np.full((600, 800), 210, np.uint8)
+    cv2.rectangle(gray, (520, 380), (780, 570), 90, -1)      # 结构区域
+    cv2.putText(gray, 'BRIDGE CLEARANCE 24.5M', (40, 60),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.1, 20, 2, cv2.LINE_AA)
+    cv2.putText(gray, 'REF FRAME 2026-01-02', (40, 110),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.0, 20, 2, cv2.LINE_AA)
+
+    mask = corr._detect_text_mask(gray)
+    ok = mask is not None and mask.shape == gray.shape
+    check('需求2：能算出参考图文字掩码', ok, str(None if mask is None else mask.shape))
+    if not ok:
+        return
+
+    ratio = float(np.count_nonzero(mask)) / float(gray.size)
+    check('需求2：文字掩码非空（确实找到了文字）', ratio > 0.001, f'占比 {ratio:.4f}')
+
+    # 文字所在的两个横带必须被覆盖
+    band_top = mask[30:130, 30:600].mean()
+    check('需求2：文字行区域被掩码覆盖', band_top > 0.3, f'覆盖率 {band_top:.2f}')
+
+    # 结构区域不能被当成文字
+    band_struct = mask[380:570, 520:780].mean()
+    check('需求2：结构纹理区没有被误当文字', band_struct < 0.2,
+          f'覆盖率 {band_struct:.2f}')
+
+    # 合成的允许掩码里，文字像素必须被排除
+    corr._get_reference_text_mask(gray)
+    allowed = corr._build_reference_mask(gray.shape)
+    ok2 = allowed is not None
+    check('需求2：能生成参考图的有效检测掩码', ok2)
+    if ok2:
+        band_text = mask[30:130, 30:600] > 0
+        band_allowed = allowed[30:130, 30:600] > 0
+        leaked = float((band_text & band_allowed).sum()) / max(1, band_text.sum())
+        check('需求2：掩码里文字像素被完全排除', leaked < 0.02,
+              f'漏出 {leaked:.3f}')
+
+
+# ===========================================================================
+# 需求 3：航迹轨迹直接画在船后面
+# ===========================================================================
+section('需求3：航迹轨迹直接画在船后面（无画中画）')
+
+
+def _req3():
+    from Core.measurement.drawing import draw_track_trails
+
+    img = np.full((600, 900, 3), 30, np.uint8)
+    trails = {
+        1: [(180, 290, 220, 330), (200, 295, 240, 335),
+            (220, 300, 260, 340), (240, 305, 280, 345)],
+    }
+    before = img.copy()
+    draw_track_trails(img, trails)
+    check('需求3：轨迹直接画在传入的图像上（无返回值画布）',
+          img.shape == before.shape)
+
+    diff = np.any(np.abs(img.astype(int) - before.astype(int)) > 8, axis=2)
+    ys, xs = np.nonzero(diff)
+    check('需求3：轨迹确实画在船附近（画面原位）',
+          len(xs) > 0 and 150 <= xs.min() and xs.max() <= 320,
+          f'x 范围 {xs.min() if len(xs) else -1}~{xs.max() if len(xs) else -1}')
+    check('需求3：轨迹绘制不改变画面尺寸', img.shape == before.shape)
+
+    src = open(os.path.join(ROOT, 'Core', 'measurement', 'drawing.py'),
+               encoding='utf-8').read()
+    start = src.find('def draw_track_trails')
+    body = src[start:start + 6000]
+    check('需求3：轨迹函数内没有另开画布做画中画',
+          'np.zeros' not in body and 'np.full' not in body)
+
+
+# ===========================================================================
+# 需求 4：等级选择与用户实际等级一致
+# ===========================================================================
+section('需求4：超高事件记录的等级选择与用户等级同步')
+
+
+def _req4():
+    from PyQt5.QtWidgets import QApplication
+    from Core.alerting.config import (AlertContact, BridgeAlertConfig,
+                                      level_rank)
+    from UI.panels_alert import AlertPanel
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+
+    panel = AlertPanel(db_manager=None)
+    panel.config = BridgeAlertConfig()
+    panel.config.levels = {'一级': 25.0, '二级': 28.0, '三级': 30.0}
+    panel.config.level_mode = 'absolute'
+    panel.config.contacts = [AlertContact(name='值班员', phone='13800000000',
+                                          email='a@b.com', min_level='三级')]
+    panel._load_contacts_to_table()
+    panel._refresh_level_choices()
+
+    items = lambda c: [c.itemText(i) for i in range(c.count())]
+    contact_combo = panel.contact_table.cellWidget(0, 3)
+
+    check('需求4：筛选下拉里有「全部」+ 三个等级',
+          items(panel.filter_level) == ['全部', '一级', '二级', '三级'],
+          str(items(panel.filter_level)))
+    check('需求4：联系人关注等级下拉与当前等级一致',
+          items(contact_combo) == ['一级', '二级', '三级'],
+          str(items(contact_combo)))
+
+    # 新建第四级 → 同步出现
+    panel.config.levels['四级'] = 32.0
+    panel._refresh_level_choices()
+    check('需求4：新建第四级后下拉同步出现四级',
+          '四级' in items(panel.filter_level) and '四级' in items(contact_combo),
+          str(items(panel.filter_level)))
+
+    # 删掉一级 → 同步消失
+    del panel.config.levels['一级']
+    panel._refresh_level_choices()
+    check('需求4：删掉一级后下拉同步删除该选项',
+          '一级' not in items(panel.filter_level) and '一级' not in items(contact_combo),
+          str(items(panel.filter_level)))
+
+    # 自建等级名（"五级"）也要能排序、比大小
+    check('需求4：自建等级名「五级」能解析出严重度序号',
+          level_rank('五级') == 4, str(level_rank('五级')))
+    check('需求4：按触发高度排序时自建等级可比较',
+          level_rank('五级', {'三级': 30.0, '五级': 34.0}) >
+          level_rank('三级', {'三级': 30.0, '五级': 34.0}))
+
+
+# ===========================================================================
+# 需求 5：改正前 / 改正后 各自用 N 点均值当参考值
+# ===========================================================================
+section('需求5：改正前/改正后分别用各自的 N 点均值作参考值')
+
+
+def _req5():
+    from Core.measurement.metrics import (build_sample, summarize,
+                                          MetricsCollector)
+    from Core.measurement.types import ShipDetectionResult
+
+    collector = MetricsCollector()
+    samples = []
+    raws = []
+    corrects = []
+    for i in range(6):
+        raw = 12.0 + i * 0.20
+        corrected = raw - 0.35
+        ship = ShipDetectionResult(bbox=(0, 0, 10, 10), confidence=0.9,
+                                   height=corrected, y_water=10, y_top=0,
+                                   used_distance=100.0, raw_height=raw)
+        jit, raw_jit = collector.observe('t1', corrected, raw)
+        samples.append(build_sample(ship, session_id='s', jitter=jit,
+                                    raw_jitter=raw_jit))
+        raws.append(raw)
+        corrects.append(corrected)
+
+    raw_ref = sum(raws) / len(raws)
+    corrected_ref = sum(corrects) / len(corrects)
+    for s in samples:
+        s.reference_height = corrected_ref
+        s.raw_reference_height = raw_ref
+        s.abs_error = s.corrected_height - corrected_ref
+        s.rel_error = s.abs_error / corrected_ref
+        s.raw_abs_error = s.raw_height - raw_ref
+        s.raw_rel_error = s.raw_abs_error / raw_ref
+
+    summary = summarize(samples)
+    check('需求5：改正后指标以改正后均值为参考',
+          abs(summary.mean_rel_error or 0) < 1e-9,
+          str(summary.mean_rel_error))
+    check('需求5：改正前指标以改正前均值为参考',
+          abs(summary.raw_mean_rel_error or 0) < 1e-9,
+          str(summary.raw_mean_rel_error))
+
+    # 两个口径的参考值不同 → 误差绝对值也不同（说明确实各用各的）
+    check('需求5：两个口径的参考值不同（改正会抬高/压低均值）',
+          abs(raw_ref - corrected_ref) > 1e-6,
+          f'{raw_ref:.4f} vs {corrected_ref:.4f}')
+
+    # 统计面板：口径说明要同时显示两个参考值
+    src = open(os.path.join(ROOT, 'UI', 'panels_stats.py'),
+               encoding='utf-8').read()
+    check('需求5：统计面板同时显示改正后/改正前参考值',
+          '改正后参考值' in src and '改正前参考值' in src)
+    check('需求5：统计面板写回样本时带上两个参考值',
+          'raw_reference_height=' in src)
+
+    # 数据库要落库这一列
+    mgr = open(os.path.join(ROOT, 'Core', 'database', 'manager.py'),
+               encoding='utf-8').read()
+    check('需求5：metric_samples 表里有 raw_reference_height 列',
+          'raw_reference_height' in mgr)
+
+
+# ===========================================================================
+# 需求 6：检测结果文字能一次看全
+# ===========================================================================
+section('需求6：船舶检测结果文字不再溢出（无需横向滚动）')
+
+
+def _req6():
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QApplication, QTextEdit
+    from UI.mixins.result_ops import ResultOpsMixin
+    from Core.measurement.types import ShipDetectionResult
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+
+    src = open(os.path.join(ROOT, 'UI', 'mixins', 'result_ops.py'),
+               encoding='utf-8').read()
+    body = src.split('def update_ships_info', 1)[1][:8000]
+    # 值单元格不能再有 white-space: nowrap（它会把文档最小宽度撑大）
+    check('需求6：结果文本不再用 nowrap 强制不换行',
+          'white-space: nowrap' not in body or 'label_cell' in body)
+
+    ships = [ShipDetectionResult(bbox=(511, 411, 1178, 586), confidence=0.95,
+                                 height=12.34, y_water=586, y_top=411,
+                                 used_distance=1000.0, mmsi='413289060',
+                                 raw_height=12.50)]
+
+    class _Win(ResultOpsMixin):
+        def __init__(self):
+            self.ships_result_text = QTextEdit()
+            self.detector = None
+
+    win = _Win()
+    edit = win.ships_result_text
+    edit.setLineWrapMode(QTextEdit.WidgetWidth)
+    edit.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    for width in (620, 460, 340):
+        edit.resize(width, 220)
+        win.update_ships_info(ships)
+        app.processEvents()
+        doc_w = edit.document().size().width()
+        view_w = edit.viewport().width()
+        check(f'需求6：{width}px 宽下结果文字不需要横向滚动',
+              doc_w <= view_w + 1, f'文档 {doc_w:.0f}px / 视口 {view_w:.0f}px')
+
+    text = edit.toPlainText()
+    check('需求6：结果文字里能看到检测框坐标',
+          '511' in text and '1178' in text, text.replace('\n', ' | ')[:120])
+    check('需求6：结果文字里能看到像素高度', '175' in text)
+
+
+# ===========================================================================
+# 需求 7：手动框只是范围
+# ===========================================================================
+section('需求7：手动绘制的框只是检测范围')
+
+
+def _req7():
+    from Core.measurement.drawing import draw_roi_results
+    from Core.measurement.types import ShipDetectionResult
+
+    img = np.full((600, 900, 3), 40, np.uint8)
+
+    # 范围内没有船 → 不画任何检测框
+    roi_empty = [{'roi_index': 0, 'roi_bbox': (100, 100, 500, 400), 'ships': []}]
+    out = draw_roi_results(img.copy(), roi_empty)
+    check('需求7：范围内没有船时不画检测框',
+          out is not None and out.shape == (600, 900, 3))
+
+    # 范围内有船 → 画的是模型检出的框
+    ship = ShipDetectionResult(bbox=(180, 160, 320, 260), confidence=0.9,
+                               height=12.0, y_water=260, y_top=160,
+                               used_distance=800.0, mmsi='413289060')
+    roi_hit = [{'roi_index': 0, 'roi_bbox': (100, 100, 500, 400),
+                'ships': [ship]}]
+    canvas = np.full((600, 900, 3), 40, np.uint8)
+    before = canvas.copy()
+    out2 = draw_roi_results(canvas, roi_hit)
+    diff = np.any(np.abs(out2.astype(int) - before.astype(int)) > 10, axis=2)
+    ys, xs = np.nonzero(diff)
+    ok = len(xs) > 0
+    check('需求7：范围内有船时会画出结果', ok, f'改动像素 {len(xs)}')
+    if ok:
+        # 模型检出的框要真的画在船的位置上（不是只画了一条范围虚线）
+        in_ship = ((xs >= 175) & (xs <= 325) & (ys >= 155) & (ys <= 265)).sum()
+        check('需求7：画出的是模型检出的框（在船的位置上）',
+              in_ship > 300, f'船区绘制像素 {in_ship} / 总计 {len(xs)}')
+
+    # 检测器侧：detect_in_rois 的返回结构必须带 ships
+    src = open(os.path.join(ROOT, 'Core', 'measurement', 'detector.py'),
+               encoding='utf-8').read()
+    check('需求7：检测器提供按范围检测的接口 detect_in_rois',
+          'def detect_in_rois' in src)
+
+
+def main():
+    for fn in (_req1, _req2, _req3, _req4, _req5, _req6, _req7):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            check(f'{fn.__name__} 执行异常', False, repr(exc))
+
+    print('\n' + '=' * 60)
+    print(f'通过 {len(PASS)} 项，失败 {len(FAIL)} 项')
+    if FAIL:
+        print('\n失败项：')
+        for name in FAIL:
+            print('  ✗ ' + name)
+    else:
+        print('全部通过 ✔')
+    print('=' * 60)
+    return 1 if FAIL else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

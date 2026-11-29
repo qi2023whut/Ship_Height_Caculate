@@ -1,0 +1,22 @@
+# requirements/requirements-optional.txt
+# 可选依赖 —— 不装也能跑主程序，装了才启用对应功能
+#
+#   pip install -r requirements/requirements-optional.txt
+#
+# 缺失时程序会**自动降级**（并给出提示），不会崩溃。
+#
+
+# ── 串口硬件（激光测距仪 / 云台控制器的 serial 模式）──
+# 不装时硬件接口只能用 simulated / network 模式
+pyserial
+
+# ── 深度学习超分（Real-ESRGAN / RRDBNet ONNX 推理）──
+# CPU 版即可：
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# 不装时超分自动回落到 OpenCV 插值，并**如实上报实际使用的算法**（不谎报 esrgan）
+torch>=2.0
+torchvision>=0.15
+
+# ── 图像配准（SIFT/ORB 之外的补充特征子）──
+# opencv-python 已含 SIFT；此项仅在需要 contrib 模块时安装：
+#   pip install opencv-contrib-python

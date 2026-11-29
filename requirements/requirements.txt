@@ -1,0 +1,25 @@
+# requirements/requirements.txt
+# 主程序（推理）依赖 —— 装完就能跑 Core/main/main.py
+#
+#   pip install -r requirements/requirements.txt
+#
+
+
+PyQt5
+opencv-python
+numpy
+Pillow
+shapely
+onnxruntime
+rapidocr-onnxruntime
+openpyxl
+matplotlib
+pyclipper
+PyYAML
+ruamel.yaml
+scipy
+psutil
+lap
+
+# 可选依赖（pyserial 串口硬件 / torch 深度学习超分）见 requirements-optional.txt
+# 缺失时相关功能自动降级，不影响主程序启动

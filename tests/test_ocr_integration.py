@@ -14,7 +14,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from Core.image_param_recognizer import ImageParamRecognizer  # noqa: E402
+from Core.ocr import ImageParamRecognizer  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OCR_MODEL_DIR = PROJECT_ROOT / "assets" / "ocr_models" / "onnx"

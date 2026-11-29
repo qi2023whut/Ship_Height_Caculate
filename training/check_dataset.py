@@ -19,9 +19,12 @@ YOLO训练对标注文件格式、文件匹配关系要求严格,很多标注错
     2. 标注格式合法性: YOLO标准5列格式、class id合法、坐标归一化在 [0,1]
     3. 分别统计 train / val / test 三个划分的样本数量与问题数量
 
-用法:
-    python training/check_dataset.py
-    python training/check_dataset.py --data data_cfg/our_ships_data.yaml
+怎么跑：
+    1) 在 VSCode 里直接运行本文件（右上角 ▷）；
+    2) 或在项目根目录用命令行：python training/check_dataset.py
+
+改参数：
+    直接改下面「校验参数」区里的常量再运行；命令行参数会覆盖它们。
 """
 
 from __future__ import annotations
@@ -31,18 +34,24 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+
+# 让 import dataset_utils 能找到同目录的公共库
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dataset_utils import DEFAULT_DATA_YAML, load_dataset_config  # noqa: E402
 
 IMAGE_SUFFIXES = {".bmp", ".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 
+# ===== 校验参数（改这里）=====
+DATA_YAML = DEFAULT_DATA_YAML   # 数据集配置，默认 data_cfg/roboflow_ships_data.yaml
+MAX_REPORT = 20                 # 每类问题最多列出多少条
+
 
 def parse_args() -> argparse.Namespace:
+    """命令行参数：留空就用上面的常量"""
     parser = argparse.ArgumentParser(description="检查 YOLO 数据集完整性")
-    parser.add_argument("--data", type=str, default=str(DEFAULT_DATA_YAML))
-    parser.add_argument("--max-report", type=int, default=20, help="每类问题最多列出多少条")
+    parser.add_argument("--data", default=None, help="数据集 YAML")
+    parser.add_argument("--max-report", type=int, default=None, help="每类问题最多列出多少条")
     return parser.parse_args()
 
 
@@ -118,7 +127,10 @@ def check_split(name: str, image_dir: Path | None, label_dir: Path | None,
 
 def main() -> int:
     args = parse_args()
-    config = load_dataset_config(args.data)
+    data_yaml = args.data or DATA_YAML
+    max_report = args.max_report if args.max_report is not None else MAX_REPORT
+
+    config = load_dataset_config(data_yaml)
     print(f"数据集根目录: {config['root']}")
     print(f"类别: {config['nc']} 类 {list(config['names'].values())}")
 
@@ -127,7 +139,7 @@ def main() -> int:
         image_dir = config.get(split)
         # YOLO 目录约定：<split>/images 与 <split>/labels 并列
         label_dir = (image_dir.parent / "labels") if image_dir else None
-        total += check_split(split, image_dir, label_dir, config["nc"], args.max_report)
+        total += check_split(split, image_dir, label_dir, config["nc"], max_report)
 
     print("\n" + "=" * 60)
     if total:

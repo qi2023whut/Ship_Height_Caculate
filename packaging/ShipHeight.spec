@@ -182,11 +182,15 @@ def add_site_dir(dirname):
 
 
 # Project runtime resources.
-add_file(os.path.join(project_root, "best.pt"), ".")
-add_file(os.path.join(project_root, "yolo11n.pt"), ".")
-add_file(os.path.join(project_root, "PaddleOCR.yaml"), ".")
+#
+# 说明：模型权重统一放在项目根的 models/ 下（检测与分割权重都在那里），
+# Core/utils/app_paths.py 的 get_model_search_dirs() 会同时搜索
+#   1) exe 同级的 models/（用户可替换）
+#   2) PyInstaller 解包目录下的 models/（随包分发）
+# 所以这里直接把整个 models/ 目录作为 datas 打进包里。
+add_dir(os.path.join(project_root, "models"), "models")
+# OCR 的 ONNX 权重在 assets/ocr_models/onnx/ 下，上面整目录 add_dir("assets") 已经带进去了。
 add_dir(os.path.join(project_root, "assets"), "assets")
-add_dir(os.path.join(project_root, "configs"), "configs")
 
 
 # Heavy packages are copied as runtime packages instead of being deeply analyzed.
@@ -235,7 +239,6 @@ for pkg in [
     "six",
     "openpyxl",
     "et_xmlfile",
-    "qt_material",
 ]:
     add_import_package(pkg)
 
@@ -269,7 +272,6 @@ for meta_pkg in [
     "tqdm",
     "polars",
     "openpyxl",
-    "qt-material",
 ]:
     try:
         datas += copy_metadata(meta_pkg)
@@ -279,7 +281,7 @@ for meta_pkg in [
 
 
 a = Analysis(
-    [os.path.join(project_root, "run_app.py")],
+    [os.path.join(project_root, "Core", "main", "main.py")],
     pathex=[project_root],
     binaries=binaries,
     datas=datas,

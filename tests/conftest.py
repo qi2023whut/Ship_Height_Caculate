@@ -1,7 +1,7 @@
 # tests/conftest.py
 """
 pytest 全局配置：把项目根目录加入 sys.path，
-这样测试可以直接 `from Core.params_parser import ...`。
+这样测试可以直接 `from Core.camera.params_parser import ...`。
 """
 import sys
 from pathlib import Path

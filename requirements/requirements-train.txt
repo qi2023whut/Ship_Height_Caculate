@@ -1,0 +1,21 @@
+# requirements/requirements-train.txt
+# 训练环境依赖 —— 给 training/ 下的脚本用
+#
+#   pip install -r requirements/requirements-train.txt
+#
+# 注意：ultralytics **不需要安装**，源码就在仓库里（ultralytics-8.3.163/），
+#       training/ 下的脚本会直接把该目录加进 sys.path。
+#
+# GPU 版 PyTorch 请按自己的 CUDA 版本替换第一行，例如：
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+
+torch>=2.0
+torchvision>=0.15
+pyyaml
+opencv-python
+numpy
+matplotlib
+pandas
+scipy
+seaborn
+tqdm
