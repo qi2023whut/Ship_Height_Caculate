@@ -7,7 +7,7 @@
 1. **设净空**：填上桥梁通航净空（比如 30 m）
 2. **定等级**：每一档用**绝对高度**触发（净空 30 m → 一级 25 / 二级 28 / 三级 30），
    可以在表里逐档改成现场要的高度
-3. **配预警**：联系人（姓名/电话/邮箱/关注等级）+ 邮件通知（SMTP 参数 + 授权码）
+3. **配预警**：联系人（姓名/电话/关注等级）
 4. **看记录**：所有超高事件按时间倒序列出，可复位（确认）、可导出 CSV
 
 记录只留"那一刻发生了什么"的轻量字段（时间、MMSI、高度、等级、来源文件路径），
@@ -18,11 +18,10 @@ from __future__ import annotations
 
 import csv
 import os
-import threading
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog,
@@ -32,10 +31,7 @@ from PyQt5.QtWidgets import (
 )
 
 from Core.alerting.config import (
-    LEVEL_ORDER, AlertContact, BridgeAlertConfig, EmailSettings,
-)
-from Core.alerting.notifier import (
-    build_alert_email, collect_recipients, send_email, send_test_email,
+    LEVEL_ORDER, AlertContact, BridgeAlertConfig,
 )
 from .style import scale_px
 
@@ -128,17 +124,12 @@ class AlertPanel(QWidget):
     :param db_manager: 数据库管理器（可为空，此时只做界面与本地记录）
     """
 
-    #: 邮件发送结果回传（发信在线程里做，结果用信号回主线程刷新界面）
-    _mail_result = pyqtSignal(str, bool)
-
     def __init__(self, db_manager=None, parent=None):
         super().__init__(parent)
         self.db_manager = db_manager
         self.config: BridgeAlertConfig = BridgeAlertConfig.load()
         self._events: List[Dict[str, Any]] = []
         self._rows: List[Dict[str, Any]] = []   # 最近一次查询结果（导出用）
-
-        self._mail_result.connect(self._on_mail_result)
 
         self._build_ui()
         self._load_contacts_to_table()
@@ -264,9 +255,9 @@ class AlertPanel(QWidget):
         c_lay.setContentsMargins(scale_px(12), scale_px(10), scale_px(12), scale_px(10))
         c_lay.setSpacing(scale_px(6))
 
-        self.contact_table = _mk_table(['姓名', '电话', '邮箱', '关注等级'],
-                                       stretch_col=2)
-        # 联系人表**要能直接编辑**（姓名/电话/邮箱就地改），
+        self.contact_table = _mk_table(['姓名', '电话', '关注等级'],
+                                       stretch_col=1)
+        # 联系人表**要能直接编辑**（姓名/电话就地改），
         # 关注等级用下拉框选，避免手打错字。
         self.contact_table.setEditTriggers(
             QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
@@ -286,79 +277,6 @@ class AlertPanel(QWidget):
         c_lay.addLayout(c_btn)
         top_row.addWidget(contact_group)
 
-        # ---- 邮件通知 ----
-        #
-        # 上一版只有一行 notify_mode='email'，界面上没有任何 SMTP 参数，
-        # 选了也没人发信。这里把服务器 / 端口 / 授权码 / 收件人全做成可填的，
-        # 并提供「测试发送」按钮——上线前能自己确认通道是通的。
-        mail_group = QGroupBox("邮件通知")
-        m_form = QFormLayout(mail_group)
-        m_form.setContentsMargins(scale_px(12), scale_px(10),
-                                  scale_px(12), scale_px(10))
-        m_form.setSpacing(scale_px(6))
-
-        self.mail_enabled_check = QCheckBox("启用邮件通知")
-        self.mail_enabled_check.setToolTip(
-            "开启后，检测到超高船舶会立即向收件人发送预警邮件。")
-        self.mail_enabled_check.toggled.connect(self._on_settings_changed)
-        m_form.addRow(self.mail_enabled_check)
-
-        self.smtp_host_edit = QLineEdit()
-        self.smtp_host_edit.setPlaceholderText("smtp.qq.com")
-        self.smtp_host_edit.setMaximumWidth(scale_px(220))
-        m_form.addRow("SMTP 服务器:", self.smtp_host_edit)
-
-        port_row = QHBoxLayout()
-        self.smtp_port_spin = QDoubleSpinBox()
-        self.smtp_port_spin.setRange(1, 65535)
-        self.smtp_port_spin.setDecimals(0)
-        self.smtp_port_spin.setMaximumWidth(scale_px(90))
-        port_row.addWidget(self.smtp_port_spin)
-        port_row.addStretch()
-        m_form.addRow("端口:", port_row)
-
-        # 「使用 SSL」原来和端口框挤在同一行，两项加起来比整张卡片还宽，
-        # 缩放到 150% 时会把这一页顶出可视区。单独占一行后就只影响自身宽度。
-        self.smtp_ssl_check = QCheckBox("使用 SSL (465 端口)")
-        m_form.addRow(self.smtp_ssl_check)
-
-        self.mail_verify_check = QCheckBox("跳过 TLS 证书校验")
-        self.mail_verify_check.setToolTip(
-            "默认会校验服务器证书（更安全）。\n"
-            "只有内网自签证书的邮件服务器才需要勾选这里。")
-        m_form.addRow(self.mail_verify_check)
-
-        self.mail_sender_edit = QLineEdit()
-        self.mail_sender_edit.setPlaceholderText("发件邮箱（QQ 邮箱填完整地址）")
-        m_form.addRow("发件邮箱:", self.mail_sender_edit)
-
-        self.mail_password_edit = QLineEdit()
-        self.mail_password_edit.setEchoMode(QLineEdit.Password)
-        self.mail_password_edit.setPlaceholderText(
-            "客户端授权码（不是邮箱登录密码）")
-        self.mail_password_edit.setToolTip(
-            "QQ 邮箱需要先在「设置 → 账户」里开启 SMTP 服务并生成授权码，\n"
-            "这里填那个授权码。")
-        m_form.addRow("授权码:", self.mail_password_edit)
-
-        self.mail_recipients_edit = QLineEdit()
-        self.mail_recipients_edit.setPlaceholderText(
-            "收件人邮箱，多个用分号或逗号分隔")
-        self.mail_recipients_edit.setToolTip(
-            "留空时使用「预警联系人」里填了邮箱的联系人。")
-        m_form.addRow("收件人:", self.mail_recipients_edit)
-
-        mail_btn = QHBoxLayout()
-        self.mail_test_btn = QPushButton("测试发送")
-        self.mail_test_btn.setProperty("variant", "secondary")
-        self.mail_test_btn.setToolTip(
-            "按上面的参数发一封测试邮件，确认通道是通的。")
-        self.mail_test_btn.clicked.connect(self._on_test_email)
-        mail_btn.addWidget(self.mail_test_btn)
-        mail_btn.addStretch()
-        m_form.addRow(mail_btn)
-
-        top_row.addWidget(mail_group)
         root.addLayout(top_row)
 
         # ---- 等级说明 ----
@@ -501,7 +419,6 @@ class AlertPanel(QWidget):
 
         self._fill_level_table()
         self._refresh_level_choices()
-        self._apply_email_to_ui()
 
     # ------------------------------------------------------------------
     # 等级阈值表
@@ -542,7 +459,7 @@ class AlertPanel(QWidget):
         if table is None:
             return
         for r in range(table.rowCount()):
-            cell = table.cellWidget(r, 3)
+            cell = table.cellWidget(r, 2)
             if not isinstance(cell, QComboBox):
                 continue
             selected = cell.currentText().strip()
@@ -664,72 +581,11 @@ class AlertPanel(QWidget):
         self._on_settings_changed()
 
     # ------------------------------------------------------------------
-    # 邮件参数
-    # ------------------------------------------------------------------
-    def _apply_email_to_ui(self) -> None:
-        """把邮件配置写回界面"""
-        cfg = self.config.email
-        self.mail_enabled_check.blockSignals(True)
-        self.mail_enabled_check.setChecked(bool(cfg.enabled))
-        self.mail_enabled_check.blockSignals(False)
-        self.smtp_host_edit.setText(cfg.smtp_host)
-        self.smtp_port_spin.setValue(float(cfg.smtp_port))
-        self.smtp_ssl_check.setChecked(bool(cfg.use_ssl))
-        self.mail_verify_check.setChecked(not bool(cfg.verify_ssl))
-        self.mail_sender_edit.setText(cfg.sender)
-        self.mail_password_edit.setText(cfg.password)
-        self.mail_recipients_edit.setText('; '.join(cfg.recipients))
-
-    def _collect_email(self) -> None:
-        """从界面收集邮件配置"""
-        raw = self.mail_recipients_edit.text()
-        recipients: List[str] = []
-        for chunk in raw.replace(',', ';').replace('，', ';').split(';'):
-            text = chunk.strip()
-            if text and text not in recipients:
-                recipients.append(text)
-        self.config.email = EmailSettings(
-            enabled=bool(self.mail_enabled_check.isChecked()),
-            smtp_host=self.smtp_host_edit.text().strip() or 'smtp.qq.com',
-            smtp_port=int(self.smtp_port_spin.value()),
-            use_ssl=bool(self.smtp_ssl_check.isChecked()),
-            verify_ssl=not bool(self.mail_verify_check.isChecked()),
-            sender=self.mail_sender_edit.text().strip(),
-            password=self.mail_password_edit.text(),
-            recipients=recipients,
-            subject_prefix=self.config.email.subject_prefix,
-        )
-
-    def _on_test_email(self) -> None:
-        """「测试发送」：按当前参数发一封测试邮件"""
-        self._collect_email()
-        cfg = self.config.email
-        targets = collect_recipients(cfg, self.config.contacts)
-        if not targets:
-            QMessageBox.warning(
-                self, "超限预警",
-                "请先填写收件人邮箱\n（在上面的「收件人」里填，或在联系人表里给联系人填邮箱）。")
-            return
-        # 「收件人」已经由上面的合并结果保证了，这里只看还缺什么
-        missing = [item for item in cfg.missing() if item != '收件人']
-        if missing:
-            QMessageBox.warning(
-                self, "超限预警",
-                "还缺少：{'、'.join(missing)}\n（授权码在邮箱网页版的「设置 → 账户」里生成）")
-            return
-        ok, msg = send_test_email(cfg, targets[0])
-        if ok:
-            QMessageBox.information(self, "超限预警", f"✅ {msg}")
-        else:
-            QMessageBox.warning(self, "超限预警", f"❌ {msg}")
-
-    # ------------------------------------------------------------------
     def _on_settings_changed(self) -> None:
-        """界面上的阈值/等级/邮件开关变化 → 立即生效并下发到检测器"""
+        """界面上的阈值/等级变化 → 立即生效并下发到检测器"""
         self.config.enabled = bool(self.enabled_checkbox.isChecked())
         self.config.threshold_m = float(self.threshold_spin.value())
         self._collect_levels()
-        self._collect_email()
         self._push_to_detector()
 
     def _on_save_config(self) -> None:
@@ -780,8 +636,7 @@ class AlertPanel(QWidget):
             self.contact_table.insertRow(row)
             self.contact_table.setItem(row, 0, QTableWidgetItem(c.name))
             self.contact_table.setItem(row, 1, QTableWidgetItem(c.phone))
-            self.contact_table.setItem(row, 2, QTableWidgetItem(c.email))
-            self.contact_table.setCellWidget(row, 3, self._make_level_combo(c.min_level))
+            self.contact_table.setCellWidget(row, 2, self._make_level_combo(c.min_level))
         self.contact_table.blockSignals(False)
 
     def _make_level_combo(self, level: str) -> QComboBox:
@@ -811,9 +666,8 @@ class AlertPanel(QWidget):
         self.contact_table.insertRow(row)
         self.contact_table.setItem(row, 0, QTableWidgetItem(''))
         self.contact_table.setItem(row, 1, QTableWidgetItem(''))
-        self.contact_table.setItem(row, 2, QTableWidgetItem(''))
         self.contact_table.setCellWidget(
-            row, 3, self._make_level_combo(self.config.first_level()))
+            row, 2, self._make_level_combo(self.config.first_level()))
         # 让用户直接填第 0 列
         cell = self.contact_table.item(row, 0)
         if cell is not None:
@@ -836,13 +690,13 @@ class AlertPanel(QWidget):
             def cell(idx: int) -> str:
                 it = self.contact_table.item(r, idx)
                 return it.text().strip() if it is not None else ''
-            combo = self.contact_table.cellWidget(r, 3)
+            combo = self.contact_table.cellWidget(r, 2)
             level = combo.currentText().strip() if combo is not None else ''
             if not level:
-                it = self.contact_table.item(r, 3)
+                it = self.contact_table.item(r, 2)
                 level = it.text().strip() if it is not None else ''
             contacts.append(AlertContact(
-                name=cell(0), phone=cell(1), email=cell(2),
+                name=cell(0), phone=cell(1),
                 min_level=level or self.config.first_level(),
             ))
         self.config.contacts = contacts
@@ -884,53 +738,6 @@ class AlertPanel(QWidget):
         self.banner.setProperty('role', 'danger')
         self._repolish(self.banner)
         self.refresh()
-
-        # 邮件通知（失败只提示，不打断测量）
-        self._send_alert_mail(event)
-
-    def _send_alert_mail(self, event: Dict[str, Any]) -> None:
-        """
-        把超高事件以邮件发出
-
-        发信在**后台线程**里做：SMTP 握手 + 登录最坏要等十几秒，
-        放在主线程会把视频处理卡住。结果用信号回主线程刷新横幅。
-        """
-        try:
-            self._collect_email()
-            cfg = self.config.email
-            if not cfg.enabled:
-                return
-            targets = collect_recipients(cfg, self.config.contacts)
-            if not targets:
-                print('[预警] 已开启邮件通知，但没有收件人')
-                return
-            subject, body = build_alert_email(event, cfg)
-        except Exception as exc:
-            print(f"[预警] 邮件通知异常: {exc}")
-            return
-
-        def worker() -> None:
-            try:
-                ok, msg = send_email(cfg, subject, body, recipients=targets)
-            except Exception as exc:            # 兜底，绝不让线程静默死掉
-                ok, msg = False, f'发送异常：{exc}'
-            if ok:
-                print(f'[预警] 邮件已发送: {msg}')
-            else:
-                print(f'[预警] 邮件发送失败: {msg}')
-            self._mail_result.emit(msg, bool(ok))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_mail_result(self, msg: str, ok: bool) -> None:
-        """邮件发送结果回到主线程（刷新横幅）"""
-        try:
-            if not ok:
-                self.banner.setText(f'{self.banner.text()}　（邮件未发出：{msg}）')
-            else:
-                self.banner.setText(f'{self.banner.text()}　（邮件已发出）')
-        except Exception:
-            pass
 
     @staticmethod
     def _repolish(widget: QWidget) -> None:

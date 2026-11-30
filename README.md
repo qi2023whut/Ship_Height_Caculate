@@ -68,7 +68,7 @@ h       = |h_top − h_water|
 | UI | [UI/threads/](UI/threads/)、[UI/panels.py](UI/panels.py)、[UI/dialogs.py](UI/dialogs.py)、[UI/style.py](UI/style.py) | 视频/图片线程、结果面板、对话框；`style.py` 为 macOS Sonoma/Sequoia 设计系统（设计令牌 + 统一 QSS，界面代码零硬编码颜色） |
 | UI | [UI/progress_window.py](UI/progress_window.py) | 无边框启动进度窗 |
 | 训练 | [training/](training/)、[docs/YOLO11n模型训练操作说明.md](docs/YOLO11n模型训练操作说明.md)、[data_cfg/](data_cfg) | YOLO11 训练 / 验证 / 数据集体检（与主程序完全解耦） |
-| 测试 | [tests/](tests/README.md)、[tools/verify_measurement.py](tools/verify_measurement.py)、[tools/acceptance_test.py](tools/acceptance_test.py)、[tools/acceptance_chain.py](tools/acceptance_chain.py)、[tools/font_render_audit.py](tools/font_render_audit.py)、[tools/audit_interfaces.py](tools/audit_interfaces.py) | pytest 分层用例 + 测高链路自检（45 项）+ 企业验收套件（63 项，A~J 十组）+ 全业务链路（47 项）+ 字体渲染体检（28 项）+ 补充组件体检（57 项）+ 9 个 `verify_*` 套件（593 项）+ 第二轮需求专项（53 项）+ 第四轮需求专项（38 项）+ 第五~七轮专项（79 项）+ 第八轮专项（47 项）+ 第九轮专项（40 项）+ 第十轮专项（29 项）+ 第十一轮专项（34 项），合计 **1108 项全通过**（另 `pytest tests/` 34 项，合计 1142 项）；接口静态体检另扫 139 处 `connect()` |
+| 测试 | [tests/](tests/README.md)、[tools/verify_measurement.py](tools/verify_measurement.py)、[tools/acceptance_test.py](tools/acceptance_test.py)、[tools/acceptance_chain.py](tools/acceptance_chain.py)、[tools/font_render_audit.py](tools/font_render_audit.py)、[tools/audit_interfaces.py](tools/audit_interfaces.py) | pytest 分层用例 + 测高链路自检（45 项）+ 企业验收套件（63 项，A~J 十组）+ 全业务链路（47 项）+ 字体渲染体检（28 项）+ 补充组件体检（57 项）+ 9 个 `verify_*` 套件（593 项）+ 第二轮需求专项（53 项）+ 第四轮需求专项（38 项）+ 第五~七轮专项（79 项）+ 第八轮专项（47 项）+ 第九轮专项（40 项）+ 第十轮专项（29 项）+ 第十一轮专项（34 项）+ 第十八轮专项（28 项，邮箱预警通知整条移除），合计 **1112 项全通过**（另 `pytest tests/` 34 项，合计 **1146 项**，**21 个计数套件**）；接口静态体检另扫 139 处 `connect()` |
 | 工具 | [tools/](tools/README.md) | 项目整理、AIS 时间平移、OCR 模型准备、技术文档生成 |
 | 打包 | [packaging/ShipHeight.spec](packaging/ShipHeight.spec)、[packaging/rthook_torch.py](packaging/rthook_torch.py)、[packaging/ShipHeight.iss](packaging/ShipHeight.iss) | PyInstaller 大包直拷策略 + DLL 预加载 + Inno Setup 安装包 |
 
@@ -358,8 +358,7 @@ python tools/ui_clipping_audit.py 150     # 检查 150% 缩放
 | [tools/verify_functions.py](tools/verify_functions.py) | **功能正确性独立复算**：用闭式解 / 手算值交叉验证测高、AIS、跟踪、改正、数据库、超分、分割、OCR，并含历轮缺陷修复的回归项 | 135 项 |
 | [tools/verify_metrics.py](tools/verify_metrics.py) | 精度统计引擎 + 统计面板：时序抖动、误差计算、汇总评级、数据库往返、面板渲染 | 60 项 |
 | [tools/verify_metrics_db.py](tools/verify_metrics_db.py) | 指标数据库：建表、写入、查询、汇总的一致性 | 69 项 |
-| [tools/verify_alert.py](tools/verify_alert.py) | 超限预警 + MMSI 统一标识：等级判定（绝对高度）、旧倍数配置迁移、联系人匹配、配置持久化、事件落库与检索/复位/汇总、检测器集成、跨会话 ID 稳定性、**AIS 距离 → 综合测量联动**、**邮件发送（对着本地模拟 SMTP 服务器跑完整协议）** | 106 项 |
-| [tools/mock_smtp.py](tools/mock_smtp.py) | 本地模拟 SMTP 服务器（**不是测试框架**，是给自检用的工具）：EHLO / STARTTLS / AUTH PLAIN / AUTH LOGIN / MAIL / RCPT / DATA / QUIT 全走真实协议，不依赖任何真实邮箱、不涉及任何凭据 | — |
+| [tools/verify_alert.py](tools/verify_alert.py) | 超限预警 + MMSI 统一标识：等级判定（绝对高度）、旧倍数配置迁移、联系人匹配、配置持久化、事件落库与检索/复位/汇总、检测器集成、跨会话 ID 稳定性、**AIS 距离 → 综合测量联动** | 82 项 |
 | [tools/verify_intrinsics.py](tools/verify_intrinsics.py) | **相机内外参独立复算**：视场角轴向换算、焦距/视场角二选一、两条路径同解、参数校验、焦距×视场角一致性自检、R 正交与 det=+1、投影/反投影互逆、四坐标系互逆、缺测距不编造高度、OCR 轴向识别与云台角不丢、**实机 OSD 文本 → 内参全链路** | 68 项 |
 | [tools/verify_prefs_theme.py](tools/verify_prefs_theme.py) | 偏好持久化 + 主题系统：读写往返、坏配置兜底、跟随系统/明亮/黑暗切换、富文本令牌跟随主题、界面缩放滑块 | 51 项 |
 | [tools/ui_clipping_audit.py](tools/ui_clipping_audit.py) | **界面截字体检**：逐个标签页检查文字截断、换行裁切、卡片溢出、表格列省略，多档缩放各跑一遍 | 190 控件 × N 档 |
@@ -371,7 +370,7 @@ python tools/ui_clipping_audit.py 150     # 检查 150% 缩放
 | [tools/verify_database_track.py](tools/verify_database_track.py) | **数据库与航迹**：航迹落库 / 查询 / 筛选 / CSV 导出（含航迹列） | 36 项 |
 | [tools/verify_round2_acceptance.py](tools/verify_round2_acceptance.py) | **第二轮 19 条需求逐条核验**（在真实运行的窗口上核验，含"检测框"表述与缩放滑块位置） | 53 项 |
 | [tools/verify_round4_acceptance.py](tools/verify_round4_acceptance.py) | **第四轮 7 条需求逐条核验**：检测框叠加文本不互相遮挡、姿态改正参考图排除文字/标注特征点、航迹轨迹直接画在船后面、等级下拉与用户自建等级同步、改正前/改正后各用自己的 N 点均值作参考值、检测结果文字一次看全（无横向滚动）、手动绘制的框只作检测范围 | 38 项 |
-| [tools/verify_round5_acceptance.py](tools/verify_round5_acceptance.py) | **第五~七轮需求逐条核验**：尾迹锚点/配色/层级、贴边场景标注排版、分割器重试与视频墙钟节流、两个进度条同源、手动画框全链条、尾迹锚点落在船尾**底部**且只留一条粗曲线、检测框下方不再显示分割等信息、范围隐形 | 78 项 |
+| [tools/verify_round5_acceptance.py](tools/verify_round5_acceptance.py) | **第五~七轮需求逐条核验**：尾迹锚点/配色/层级、贴边场景标注排版、分割器重试与视频墙钟节流、两个进度条同源、手动画框全链条、尾迹锚点落在船尾**底部**且只留一条粗曲线、检测框下方不再显示分割等信息、范围隐形 | 79 项 |
 | [tools/verify_round8_acceptance.py](tools/verify_round8_acceptance.py) | **第八轮 3 条需求逐条核验**：标注重排版（框外单卡 / 4 行 / 放大字号 / 半透明底色 / 无模型名）、船尾航迹（船尾贴水面起点 / 与框同色 / 可配置滑动窗口）、**去除检测框**（画区域 → 彻底去除，自动检测的框也能去掉） | 47 项 |
 | [tools/verify_round9_acceptance.py](tools/verify_round9_acceptance.py) | **第九轮 4 条需求逐条核验**：信息卡去绿色状态块（四种状态渲染逐像素一致）、检测框主框 1 px 细线 + 四角括号封顶 28 px、尾迹从检测框**船尾顶点**起笔（不再是底边中点）、尾迹改用独立的**鲜艳**调色板（`TRAIL_PALETTE`，与框色零重叠）；含真实样例视频的端到端可见性核验 | 40 项 |
 | [tools/audit_interfaces.py](tools/audit_interfaces.py) | **接口静态体检**：AST 扫描全仓 `connect()`，比对信号发射参数与槽形参个数 | 139 处 connect() |
@@ -382,7 +381,7 @@ python tools/verify_measurement.py          # 测高链路自检
 python tools/verify_functions.py             # 功能正确性独立复算
 python tools/verify_metrics.py               # 精度统计自检
 python tools/verify_metrics_db.py            # 指标数据库自检
-python tools/verify_alert.py                # 超限预警 + MMSI + 邮件自检
+python tools/verify_alert.py                # 超限预警 + MMSI 自检
 python tools/verify_intrinsics.py           # 相机内外参独立复算
 python tools/verify_prefs_theme.py           # 偏好 + 主题自检
 python tools/acceptance_test.py             # 全量验收
@@ -432,12 +431,7 @@ python tools/verify_round9_acceptance.py   # 第九轮 4 条需求逐条核验
   **一级 25 m / 二级 28 m / 三级 30 m** ——
   测得 28.4 m 报二级，测得 31 m 报三级。
   旧配置里的"超阈倍数"在读取时自动换算成绝对高度，不需要手工改。
-- **联系人**：姓名 / 电话 / 邮箱 / 关注的最低等级；只有达到其关注等级的预警才通知他。
-- **邮件通知**（2026-11-27 真正实现，此前只有一行 `notify_mode='email'` 的空壳）：
-  SMTP 服务器 / 端口 / SSL / 发件邮箱 / **客户端授权码** / 收件人全部可填，
-  配「测试发送」按钮；超高事件触发时立即发信。
-  失败只提示、不打断测量主流程。**代码里不写死任何邮箱地址**，
-  自检里有一条断言专门守着这件事。
+- **联系人**：姓名 / 电话 / 关注的最低等级；只有达到其关注等级的预警才通知他。
 - **记录**：事件写入 `over_height_events` 表，字段 = 时刻、MMSI、高度、
   触发高度、桥梁净空、等级、来源类型、来源文件、帧号、距离、置信度、
   已通知、已复位。
@@ -852,6 +846,34 @@ OpenCV 的并行区从未被创建）。代码保留（限制线程数本身无�
 > ② 两次渲染各自重新检测，跟踪器继续推进使**框线像素混入差集** —— 改为复用**同一份** `ships`。
 > 修复后第九轮套件 **40 项 0 失败**。业务侧（`Core/measurement/detector.py:525`）一直产出 `(h_orig, w_orig)`，**不受影响**。
 
+### 3.27 第十八轮调整（2026-11-30）：邮箱预警通知功能整条移除，去掉冗余
+
+> 📌 **轮次说明**：本轮对应用户提出的**第 12 批需求**：
+> "项目中有关邮箱预警通知的功能可以暂时先去除，然后去掉相关代码，避免冗余"。
+> 载体 `tools/verify_round12_acceptance.py`（**28 项断言，0 失败**）。
+> **范围**：删掉的是**通知通道**（SMTP 发信），**预警能力本身完整保留**。
+
+| 层面 | 删掉了什么 | 保留什么 |
+|---|---|---|
+| 代码 | `Core/alerting/notifier.py`（整个 SMTP 模块：`MailError` / `collect_recipients` / `build_alert_email` / `send_email` / `send_test_email`） | `Core/alerting/evaluator.py` 的等级判定与事件生成 |
+| 配置 | `EmailSettings` 数据类、`BridgeAlertConfig.email` 字段、序列化里的 `email` 段 | `BridgeAlertConfig` 的净空阈值 / 等级表 / 等级模式 |
+| 接口 | `Core.alerting.__init__` 不再导出 `EmailSettings` | `AlertContact` / `BridgeAlertConfig` / `OverHeightEvent` / `classify` / `evaluate` 等原样导出 |
+| 界面 | 预警面板整张「邮件通知」卡片（启用开关 / SMTP 主机 / 端口 / SSL / 校验 / 发件人 / 授权码 / 收件人 / 测试发送）、后台发信线程、`AlertContact.email` 与联系人表的「邮箱」列 | 等级判定、联系人**关注等级**、事件横幅、事件入库 / 检索 / 复位 / CSV 导出 |
+| 工具 | `tools/mock_smtp.py`（本地模拟 SMTP 服务器）、`tools/_selfsigned_cert.py`（自签证书生成器） | `tools/verify_alert.py`（82 项）改写后仍全通过 |
+| 打包 | `ShipHeight.spec` 的 `email` / `email.message` / `email.parser` / `email.utils` 隐藏导入 | 其余隐藏导入与数据打包规则不变 |
+
+**旧配置的兼容**：用户目录里已有的 `bridge_alert_config.json` 若仍带 `email` 段、联系人带邮箱字段，
+读取时**直接忽略**（不报错、不迁移、不回写）；新保存的配置里不再产生 `email` 段。
+
+**验收载体**：`tools/verify_round12_acceptance.py`（28 项，0 失败）分五组核验 ——
+A 代码层无邮件/SMTP 残留标识符、B 接口层不再导出邮件接口、C 旧配置读取被忽略、
+D 界面无邮件控件且联系人表只剩三列、E 预警主流程（等级判定 / 事件生成 / 通知名单 / 横幅）未受损。
+
+回归结果：全量自动化回归 **1112 项断言 0 失败**（另 `pytest tests/` **34/34**，合计 **1146 项**，
+**21 个计数套件**）—— 原始记录 `logs/battery_round12.log`，逐条核验明细见
+[docs/验收测试报告.md](docs/验收测试报告.md) §2.18。
+
+---
 
 ---
 
@@ -938,7 +960,7 @@ OpenCV 的并行区从未被创建）。代码保留（限制线程数本身无�
 > | 86 **视频模式没有把缓存的远景帧显示出来** | ✅ 已修复 | 视频里参考帧是系统自动缓存的，界面上看不到 → 姿态改正量无从核对。新增 `_show_auto_reference_if_any()`：自动参考帧直接送进参考图面板（与手动参考图分开存放，语义不混） |
 > | 87 **姿态改正的参考帧从未真正参与运算** | ✅ 已修复 | 检测器没有把 `reference_frame` 塞进 `ship_params`，"用参考帧走本质矩阵"的分支**在运行时从来没执行过**。改为在 `_process_detection` 里传入，并新增 `get_attitude_match_points()` 把匹配点画在两张图上 |
 > | 88 **OCR 读到 0 会被当成有效距离** | ✅ 已修复 | `_resolve_distance()` 用 `if value:` 判断，OCR 的 `0.0` 被当成"有值"，把后面的固定值/硬件兜底全部短路掉。改为 `_positive()`：0 / None / NaN / 负数一律视为"没有距离" |
-> | 89 **自检套件里的本地 SMTP 服务器没有证书，6 条邮件用例永远失败** | ✅ 已修复 | `tools/mock_smtp.py` 用 `ssl.create_default_context()` 造**服务端**上下文却没加载任何证书 → `wrap_socket(server_side=True)` 抛异常 → 服务端静默吞掉、客户端只看到"连接被重置"。新增 [tools/_selfsigned_cert.py](tools/_selfsigned_cert.py)：**纯 Python** 生成 ECDSA P-256 自签证书（不依赖 `cryptography`，也不依赖 `openssl` 命令行），并把服务器改成用裸 socket 行协议（避免 `makefile` 缓冲在 STARTTLS 换层时丢数据）。`tools/verify_alert.py` 现 106 项全通过，明文 / STARTTLS(587) / 隐式 SSL(465) / 授权码错误 / 自签证书被拒 / 服务器不可达 六条链路均被真实跑通 |
+> | 89 **自检套件里的本地 SMTP 服务器没有证书，6 条邮件用例永远失败** | ✅ 已修复 | `tools/mock_smtp.py` 用 `ssl.create_default_context()` 造**服务端**上下文却没加载任何证书 → `wrap_socket(server_side=True)` 抛异常 → 服务端静默吞掉、客户端只看到"连接被重置"。新增 [tools/_selfsigned_cert.py](tools/_selfsigned_cert.py)：**纯 Python** 生成 ECDSA P-256 自签证书（不依赖 `cryptography`，也不依赖 `openssl` 命令行），并把服务器改成用裸 socket 行协议（避免 `makefile` 缓冲在 STARTTLS 换层时丢数据）。`tools/verify_alert.py` 现 106 项全通过，明文 / STARTTLS(587) / 隐式 SSL(465) / 授权码错误 / 自签证书被拒 / 服务器不可达 六条链路均被真实跑通。**⚠️ 第十八轮（2026-11-30）：邮箱预警通知功能已整条移除，本条随之作废**，`tools/mock_smtp.py` / `tools/_selfsigned_cert.py` 一并删除 |
 > | 90 **视频线程启动后进程直接崩掉（无任何 Python 异常）** | ✅ 已修复 | 退出码 `0xC0000409`、stderr 全空、`faulthandler` 抓不到。**根因是精度统计面板的实时高度曲线重绘**：旧版 `UI/panels_stats.py::_plot()` 调用 `fig.tight_layout()`，它在渲染时逐个文本算紧包围盒，这一步与工作线程（OpenCV / PyTorch / ONNX Runtime）并发时 matplotlib 原生层直接 `abort()`。改用固定边距 `fig.subplots_adjust(...)` 修掉（`fig.tight_layout()` 不再出现）。**早先"OpenCV 与 PyTorch 各带一份 Intel OpenMP 运行时导致并行区初始化冲突"的归因已被证伪**：进程内只有一份 `libiomp5md.dll`，且 `cv2.getNumThreads()` 本来就是 1，OpenCV 并行区从未被创建。[Core/utils/cv_runtime.py](Core/utils/cv_runtime.py) 予以保留（限制线程数无害、行为可预测），但**它不是本次崩溃的修复手段**，模块说明已订正。另顺带修掉视频线程 `finally` 里 `cap.release()` 未判空（会让异常逃出 `QThread.run()` → 同样 abort）。详见 §3.18 |
 
 ### 4.0 误差改正：只保留两项（2026-11-25 定稿，2026-11-27 移除冗余代码）

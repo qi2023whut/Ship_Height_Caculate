@@ -759,7 +759,7 @@ class UiBuildersMixin:
         # 选项卡7：超限预警（桥梁净空阈值 + 预警联系人 + 超高事件）
         self.alert_panel = AlertPanel(db_manager=self.db_manager)
         self.alert_panel.attach_detector(getattr(self, 'detector', None))
-        # 这一页顶部有三张配置卡（阈值 / 联系人 / 邮件）+ 一张事件表，
+        # 这一页顶部有两张配置卡（阈值 / 联系人）+ 一张事件表，
         # 窗口不够高时事件表会被挤出边框（用户反馈的"组件超出框"）。
         # 放进滚动区域后，内容再高也只会多一条滚动条，不会跑出框。
         self.tab_widget.addTab(self._wrap_in_scroll(self.alert_panel), "超限预警")

@@ -217,12 +217,12 @@ def _req4():
     panel.config.levels = {'一级': 25.0, '二级': 28.0, '三级': 30.0}
     panel.config.level_mode = 'absolute'
     panel.config.contacts = [AlertContact(name='值班员', phone='13800000000',
-                                          email='a@b.com', min_level='三级')]
+                                          min_level='三级')]
     panel._load_contacts_to_table()
     panel._refresh_level_choices()
 
     items = lambda c: [c.itemText(i) for i in range(c.count())]
-    contact_combo = panel.contact_table.cellWidget(0, 3)
+    contact_combo = panel.contact_table.cellWidget(0, 2)
 
     check('需求4：筛选下拉里有「全部」+ 三个等级',
           items(panel.filter_level) == ['全部', '一级', '二级', '三级'],

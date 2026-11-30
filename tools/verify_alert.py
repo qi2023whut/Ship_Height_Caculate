@@ -10,7 +10,6 @@
     6. MMSI 统一标识（航迹 UID 跨会话稳定）
     7. MMSI 写入测量记录
     8. AIS 距离 → 综合测量的联动（主测量按钮的回归用例）
-    9. 邮件通知（对着本地模拟 SMTP 服务器跑完整协议）
 
 用法：python tools/verify_alert.py
 """
@@ -48,8 +47,7 @@ def approx(a, b, tol=1e-6):
 # ----------------------------------------------------------------------
 section('1. 等级判定（绝对高度）')
 from Core.alerting.config import (AlertContact, BridgeAlertConfig,  # noqa: E402
-                                   EmailSettings, default_level_thresholds,
-                                   level_rank)
+                                   default_level_thresholds, level_rank)
 from Core.alerting.evaluator import classify, evaluate, summarize_events  # noqa: E402
 
 cfg = BridgeAlertConfig(threshold_m=30.0)
@@ -92,14 +90,13 @@ check('阈值为 0 时不判定', classify(100.0, cfg0) is None)
 
 # ----------------------------------------------------------------------
 section('2. 联系人匹配')
-c_general = AlertContact('张三', '13800000000', 'zhang@example.com', '一级')
-c_serious = AlertContact('李四', '13900000000', 'li@example.com', '三级')
+c_general = AlertContact('张三', '13800000000', '一级')
+c_serious = AlertContact('李四', '13900000000', '三级')
 cfg.contacts = [c_general, c_serious]
 check('一级通知「一级」联系人', c_general.should_notify('一级'))
 check('一级不通知「三级」联系人', not c_serious.should_notify('一级'))
 check('三级通知「三级」联系人', c_serious.should_notify('三级'))
 check('三级事件也通知「三级」联系人', c_serious.should_notify('三级'))
-check('联系方式能取到', c_general.contacts() == ['13800000000', 'zhang@example.com'])
 
 ev = evaluate(30.5, cfg, mmsi='413123456')
 check('超阈生成事件', ev is not None)
@@ -113,7 +110,7 @@ check('达到关注等级的联系人都会被通知（门槛低的也要知道�
       set(ev.notified) == {'张三', '李四'}, ev.notified)
 
 # 门槛高于事件等级的联系人**不应**被通知
-c_urgent = AlertContact('王五', '13700000000', 'wang@example.com', '四级')
+c_urgent = AlertContact('王五', '13700000000', '四级')
 cfg.contacts = [c_general, c_serious, c_urgent]
 ev_u = evaluate(30.5, cfg, mmsi='413123456')
 check('关注等级高于事件等级的联系人不被通知',
@@ -165,22 +162,6 @@ legacy_cfg = BridgeAlertConfig.load(legacy)
 check('旧版倍数配置被换算成绝对高度',
       legacy_cfg.levels == {'一般': 30.0, '注意': 36.0, '严重': 45.0},
       str(legacy_cfg.levels))
-
-# 邮件参数也要能存取
-cfg.email = EmailSettings(enabled=True, smtp_host='smtp.qq.com',
-                           smtp_port=465, use_ssl=True,
-                           sender='sender@example.com', password='secret',
-                           recipients=['a@example.com', 'b@example.com'])
-check('配置（含邮件）保存成功', cfg.save(cfg_path))
-loaded2 = BridgeAlertConfig.load(cfg_path)
-check('邮件参数读回一致',
-      loaded2.email.enabled and loaded2.email.sender == 'sender@example.com'
-      and loaded2.email.recipients == ['a@example.com', 'b@example.com'],
-      str(loaded2.email.to_dict()))
-check('邮件参数齐备时 is_ready 为真', loaded2.email.is_ready())
-check('邮件参数缺失时能列出缺什么',
-      EmailSettings().missing() == ['发件邮箱', '邮箱授权码', '收件人'],
-      str(EmailSettings().missing()))
 
 # ----------------------------------------------------------------------
 section('4. 事件落库与检索')
@@ -412,162 +393,6 @@ check('AIS 距离优先于图中激光距离',
       len(stub.calls) == 1 and abs(stub.calls[0][1] - 1001.7) < 1e-6,
       f'calls={stub.calls}')
 
-# ----------------------------------------------------------------------
-section('9. 邮件通知（真实 SMTP 协议，本地模拟服务器）')
-#
-# 这一节**不依赖任何真实邮箱、不涉及任何凭据**：
-# 起一个本地 SMTP 服务器，把 :mod:`Core.alerting.notifier` 的发信链路
-# 完整跑一遍（EHLO / STARTTLS / AUTH / MAIL / RCPT / DATA / QUIT）。
-import sys as _sys  # noqa: E402
-_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mock_smtp import MockSMTPServer  # noqa: E402
-from Core.alerting.notifier import (build_alert_email, collect_recipients,  # noqa: E402
-                                    send_email, send_test_email)
-
-# 9.1 收件人汇总：设置里的 + 联系人表里填了邮箱的，去重
-mail_cfg = EmailSettings(enabled=True, smtp_host='smtp.qq.com', smtp_port=465,
-                          use_ssl=True, sender='sender@example.com',
-                          password='auth-code',
-                          recipients=['ops@example.com'])
-mail_contacts = [
-    AlertContact('张三', '13800000000', 'zhang@example.com', '一级'),
-    AlertContact('李四', '13900000000', 'ops@example.com', '二级'),   # 与设置重复
-    AlertContact('王五', '13700000000', '', '三级'),                  # 没填邮箱
-]
-targets = collect_recipients(mail_cfg, mail_contacts)
-check('收件人合并并去重',
-      targets == ['ops@example.com', 'zhang@example.com'], str(targets))
-
-# 9.2 邮件正文包含关键信息
-subject, body = build_alert_email(ev, mail_cfg)
-check('邮件标题含等级与高度',
-      '三级' in subject and '30.50' in subject, subject)
-check('邮件正文含船号/实测高度/触发高度/净空',
-      '413123456' in body and '30.50' in body and '30.00' in body, body[:120])
-
-# 9.3 明文 SMTP 通道（服务器不宣告 STARTTLS）
-def _decode_mail(raw: str) -> str:
-    """把 mock 收到的原始 DATA 载荷还原成可读正文
-
-    中文邮件按 RFC 2045 用 base64 传输（Content-Transfer-Encoding），
-    直接在原始字节里找中文是找不到的，必须先解码。
-    """
-    import base64 as _b64
-    text = (raw or '').replace('\r\n', '\n')
-    head, _sep, payload = text.partition('\n\n')
-    enc = ''
-    for line in head.split('\n'):
-        if line.lower().startswith('content-transfer-encoding:'):
-            enc = line.split(':', 1)[1].strip().lower()
-    if enc == 'base64':
-        try:
-            return _b64.b64decode(payload.strip()).decode('utf-8', 'replace')
-        except Exception:
-            return payload
-    return payload
-
-
-with MockSMTPServer(use_ssl=False, require_auth=False) as server:
-    cfg_local = EmailSettings(enabled=True, smtp_host='127.0.0.1',
-                              smtp_port=server.port, use_ssl=False,
-                              sender='sender@example.com', password='x',
-                              recipients=['to@example.com'])
-    ok, msg = send_email(cfg_local, subject, body)
-    check('明文 SMTP 发信成功', ok, msg)
-    check('服务器确实收到 1 封', server.count == 1, str(server.count))
-    if server.count:
-        rcpts, raw = server.last_message()
-        check('收件人正确', any('to@example.com' in r for r in rcpts), str(rcpts))
-        text = _decode_mail(raw)
-        check('正文里有实测高度', '30.50' in text, text[:120])
-        check('正文里有船号与等级',
-              '413123456' in text and '三级' in text, text[:160])
-
-# 9.3b 明文握手后升级 TLS（模拟 587 端口的 STARTTLS）
-import ssl as _ssl  # noqa: E402
-_ctx = _ssl.create_default_context()
-_ctx.check_hostname = False
-_ctx.verify_mode = _ssl.CERT_NONE      # 模拟服务器用的是自签证书
-with MockSMTPServer(use_ssl=False, require_auth=False, starttls=True) as server:
-    cfg_tls = EmailSettings(enabled=True, smtp_host='127.0.0.1',
-                            smtp_port=server.port, use_ssl=False,
-                            sender='sender@example.com', password='x',
-                            recipients=['to@example.com'])
-    ok, msg = send_email(cfg_tls, subject, body, ssl_context=_ctx)
-    check('STARTTLS 升级后发信成功', ok, msg)
-    check('STARTTLS 通道服务器收到 1 封', server.count == 1, str(server.count))
-
-# 9.4 隐式 SSL + 授权码登录
-# 模拟服务器用的是自签证书，所以这里显式关掉证书校验
-with MockSMTPServer(use_ssl=True, require_auth=True,
-                    user='sender@example.com', password='auth-code') as server:
-    cfg_ssl = EmailSettings(enabled=True, smtp_host='127.0.0.1',
-                            smtp_port=server.port, use_ssl=True,
-                            verify_ssl=False,
-                            sender='sender@example.com', password='auth-code',
-                            recipients=['to@example.com'])
-    ok, msg = send_email(cfg_ssl, subject, body)
-    check('SSL + 授权码登录发信成功', ok, msg)
-    check('服务器收到 1 封（SSL）', server.count == 1, str(server.count))
-
-# 9.4b 默认应当校验证书（自签证书应当被拒绝）
-with MockSMTPServer(use_ssl=True, require_auth=True,
-                    user='sender@example.com', password='auth-code') as server:
-    cfg_strict = EmailSettings(enabled=True, smtp_host='127.0.0.1',
-                               smtp_port=server.port, use_ssl=True,
-                               sender='sender@example.com',
-                               password='auth-code',
-                               recipients=['to@example.com'])
-    ok, msg = send_email(cfg_strict, subject, body)
-    check('默认校验证书，自签证书被拒绝并给出提示',
-          not ok and ('证书' in msg or 'certificate' in msg.lower()), msg)
-
-# 9.5 授权码错误 → 明确报错，不抛异常
-with MockSMTPServer(use_ssl=True, require_auth=True,
-                    user='sender@example.com', password='right-code') as server:
-    cfg_bad = EmailSettings(enabled=True, smtp_host='127.0.0.1',
-                            smtp_port=server.port, use_ssl=True,
-                            # 跳过证书校验：本用例要验证的是**授权码错误**的分支，
-                            # 若保持默认校验，自签证书会先一步被拒，测不到 AUTH。
-                            verify_ssl=False,
-                            sender='sender@example.com', password='wrong-code',
-                            recipients=['to@example.com'])
-    ok, msg = send_email(cfg_bad, subject, body)
-    check('授权码错误时返回失败而不是崩溃', not ok and '登录失败' in msg, msg)
-
-# 9.6 服务器不可达 → 返回失败，不抛异常
-cfg_dead = EmailSettings(enabled=True, smtp_host='127.0.0.1', smtp_port=1,
-                          use_ssl=False, sender='sender@example.com',
-                          password='x', recipients=['to@example.com'])
-ok, msg = send_email(cfg_dead, subject, body)
-check('服务器不可达时返回失败而不是崩溃', not ok, msg)
-
-# 9.7 没有收件人 / 没配发件人 → 明确提示
-ok, msg = send_email(EmailSettings(sender='a@b.c', password='x'),
-                      's', 'b')
-check('没有收件人时提示清楚', not ok and '收件人' in msg, msg)
-ok, msg = send_email(EmailSettings(recipients=['x@y.z']), 's', 'b')
-check('没有发件人时提示清楚', not ok and '发件' in msg, msg)
-
-# 9.8 测试发送
-with MockSMTPServer(use_ssl=False) as server:
-    cfg_local = EmailSettings(enabled=True, smtp_host='127.0.0.1',
-                              smtp_port=server.port, use_ssl=False,
-                              sender='sender@example.com', password='x')
-    ok, msg = send_test_email(cfg_local, 'to@example.com')
-    check('测试发送成功', ok and server.count == 1, f'{msg} / {server.count}')
-
-# 9.9 源码里不许出现任何写死的邮箱地址
-_src = ''
-for _root, _dirs, _files in os.walk(os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'Core')):
-    for _f in _files:
-        if _f.endswith('.py'):
-            with open(os.path.join(_root, _f), encoding='utf-8') as _fh:
-                _src += _fh.read()
-check('Core 里没有硬编码 qq.com 邮箱', '@qq.com' not in _src)
-
-# ----------------------------------------------------------------------
 print('\n' + '=' * 60)
 print(f'通过 {PASS} 项，失败 {FAIL} 项')
 print('全部通过 ✔' if FAIL == 0 else '存在失败项 ✘')

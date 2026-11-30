@@ -11,7 +11,6 @@
 和现场实际要盯的高度对不上，值班人员也没法照着念。
 
 配置文件（``bridge_alert_config.json``）存在用户数据目录，改一次长期有效。
-邮件相关参数也在同一份配置里（发件邮箱 / 授权码 / 收件人）。
 """
 import json
 import os
@@ -175,90 +174,16 @@ def level_color_bgr(level: str,
 
 
 @dataclass
-class EmailSettings:
-    """
-    邮件通知参数
-
-    :param enabled: 是否发邮件
-    :param smtp_host: SMTP 服务器（QQ 邮箱是 ``smtp.qq.com``）
-    :param smtp_port: SMTP 端口（SSL 走 465，明文+STARTTLS 走 587）
-    :param use_ssl: 是否用 SSL（隐式 TLS，端口 465）
-    :param verify_ssl: 是否校验服务器 TLS 证书（自签证书的内网服务器才需要关掉）
-    :param sender: 发件邮箱地址
-    :param password: **授权码**（QQ 邮箱要的是"客户端授权码"，不是登录密码）
-    :param recipients: 收件人邮箱列表
-    :param subject_prefix: 邮件标题前缀
-    """
-    enabled: bool = False
-    smtp_host: str = 'smtp.qq.com'
-    smtp_port: int = 465
-    use_ssl: bool = True
-    verify_ssl: bool = True
-    sender: str = ''
-    password: str = ''
-    recipients: List[str] = field(default_factory=list)
-    subject_prefix: str = '【船舶超高预警】'
-
-    def to_dict(self) -> Dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: Dict) -> 'EmailSettings':
-        data = data if isinstance(data, dict) else {}
-        recipients = data.get('recipients') or []
-        if isinstance(recipients, str):
-            recipients = [recipients]
-        clean = []
-        for item in recipients:
-            text = str(item or '').strip()
-            if text and text not in clean:
-                clean.append(text)
-        try:
-            port = int(data.get('smtp_port', 465))
-        except (TypeError, ValueError):
-            port = 465
-        return cls(
-            enabled=bool(data.get('enabled', False)),
-            smtp_host=str(data.get('smtp_host', 'smtp.qq.com') or 'smtp.qq.com'),
-            smtp_port=port,
-            use_ssl=bool(data.get('use_ssl', True)),
-            verify_ssl=bool(data.get('verify_ssl', True)),
-            sender=str(data.get('sender', '') or ''),
-            password=str(data.get('password', '') or ''),
-            recipients=clean,
-            subject_prefix=str(data.get('subject_prefix', '【船舶超高预警】')
-                               or '【船舶超高预警】'),
-        )
-
-    def is_ready(self) -> bool:
-        """参数是否齐全（可以真的发出去）"""
-        return bool(self.sender and self.password and self.recipients)
-
-    def missing(self) -> List[str]:
-        """列出还缺哪些参数（界面提示用）"""
-        out = []
-        if not self.sender:
-            out.append('发件邮箱')
-        if not self.password:
-            out.append('邮箱授权码')
-        if not self.recipients:
-            out.append('收件人')
-        return out
-
-
-@dataclass
 class AlertContact:
     """
     预警联系人
 
     :param name: 姓名
     :param phone: 电话
-    :param email: 邮箱
     :param min_level: 关注的最低等级（达到该等级才通知此人）
     """
     name: str = ''
     phone: str = ''
-    email: str = ''
     min_level: str = '一级'
 
     def to_dict(self) -> Dict:
@@ -269,7 +194,6 @@ class AlertContact:
         return cls(
             name=str(data.get('name', '') or ''),
             phone=str(data.get('phone', '') or ''),
-            email=str(data.get('email', '') or ''),
             min_level=str(data.get('min_level', '一级') or '一级'),
         )
 
@@ -288,15 +212,6 @@ class AlertContact:
             return False
         return theirs >= mine
 
-    def contacts(self) -> List[str]:
-        """返回可用的联系方式（电话优先，其次邮箱）"""
-        out = []
-        if self.phone.strip():
-            out.append(self.phone.strip())
-        if self.email.strip():
-            out.append(self.email.strip())
-        return out
-
 
 @dataclass
 class BridgeAlertConfig:
@@ -308,7 +223,6 @@ class BridgeAlertConfig:
     :param levels: 等级定义 ``{等级名: 绝对触发高度(米)}``，按等级递增
     :param level_mode: ``absolute``（绝对高度，米）/ ``ratio``（旧版倍数，读取时迁移）
     :param contacts: 联系人列表
-    :param email: 邮件通知参数
     """
     enabled: bool = True
     threshold_m: float = DEFAULT_CLEARANCE_M
@@ -316,7 +230,6 @@ class BridgeAlertConfig:
         default_factory=lambda: default_level_thresholds(DEFAULT_CLEARANCE_M))
     level_mode: str = 'absolute'
     contacts: List[AlertContact] = field(default_factory=list)
-    email: EmailSettings = field(default_factory=EmailSettings)
 
     # ------------------------------------------------------------------
     # 持久化
@@ -333,7 +246,6 @@ class BridgeAlertConfig:
             'levels': {str(k): float(v) for k, v in self.levels.items()},
             'level_mode': 'absolute',
             'contacts': [c.to_dict() for c in self.contacts],
-            'email': self.email.to_dict(),
         }
 
     @classmethod
@@ -373,7 +285,6 @@ class BridgeAlertConfig:
             levels=levels,
             level_mode=mode,
             contacts=contacts,
-            email=EmailSettings.from_dict(data.get('email') or {}),
         )
 
     @classmethod
