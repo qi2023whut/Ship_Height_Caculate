@@ -95,6 +95,11 @@ class ShipAttitudeErrorCorrector:
         self.reference_color_frame: Optional[np.ndarray] = None
         # 最近一次参与姿态改正的当前帧（界面可视化匹配点时用）
         self.last_current_frame: Optional[np.ndarray] = None
+        # 最近一次匹配上的点（参考侧 + 当前侧）——
+        # 视频链路以前只在参考图画中画上标参考侧的点，主画面上一个点都没有，
+        # 用户以为"视频里检测不出角点"。这里把两边都存下来，
+        # 绘图层直接拿当前侧的点画到主画面上。
+        self.last_match_points: Dict = {}
         # 参考帧来源：'auto'（视频流里自动缓存的首个远景帧）/ 'manual'（用户手动指定）
         self.reference_source: str = 'auto'
         # 用户是否手动指定过参考图（图片模式的双图流程）
@@ -567,10 +572,42 @@ class ShipAttitudeErrorCorrector:
         if self._ref_feat_key == key and self._ref_kp is not None:
             return self._ref_kp, self._ref_desc
         kp, desc = self._get_orb().detectAndCompute(gray_ref, ref_mask)
+
+        # ---- 自动锁定的远景帧：特征不足时降级 -------------------------
+        #
+        # 视频里自动缓存的"首个远景帧"里，船在画面中很小，
+        # "船框 ±40 px"这个掩码常常凑不够 ORB 特征点 → 直接判
+        # "特征点不足"，姿态改正与角点显示一起失效。
+        #
+        # 这里降级为"整幅参考图 − 文字掩码"再检一次。
+        # 文字掩膜已经排除了 OSD 笔画，所以降级之后拿到的仍然是
+        # **船体上的真实角点**，不会把文字吃回来。
+        #
+        # 手动载入的参考图**不走**这条降级：第十一轮的契约是
+        # "参考图角点必须落在船框四向扩展区域内"，不能为了凑数破掉。
+        if (desc is None or len(desc) < self.min_matches) \
+                and ref_mask is not None \
+                and str(self.reference_source or '') == 'auto':
+            fallback = self._text_free_mask(gray_ref)
+            if fallback is not None:
+                kp2, desc2 = self._get_orb().detectAndCompute(gray_ref, fallback)
+                if desc2 is not None and len(desc2) >= self.min_matches:
+                    print(f"[姿态] 远景参考帧特征不足（{0 if desc is None else len(desc)}"
+                          f" < {self.min_matches}），已降级为整帧（排除文字）重检，"
+                          f"得到 {len(desc2)} 个特征点")
+                    kp, desc = kp2, desc2
+
         self._ref_feat_key = key
         self._ref_kp = kp
         self._ref_desc = desc
         return kp, desc
+
+    def _text_free_mask(self, gray_ref: np.ndarray) -> Optional[np.ndarray]:
+        """整幅图去掉文字区域后的掩膜（自动远景参考帧的降级路径用）"""
+        text_mask = self._get_reference_text_mask(gray_ref)
+        if text_mask is None:
+            return None
+        return cv2.bitwise_not(text_mask)
 
     def _invalidate_reference_cache(self) -> None:
         """参考图换了 → 文字掩码与特征缓存全部作废"""
@@ -1069,6 +1106,11 @@ class ShipAttitudeErrorCorrector:
                         float(kp_ref[m.queryIdx].pt[1])) for m in good]
             cur_pts = [(float(kp_cur[m.trainIdx].pt[0]),
                         float(kp_cur[m.trainIdx].pt[1])) for m in good]
+            self.last_match_points = {
+                'reference': ref_pts,
+                'current': cur_pts,
+                'num_matches': len(good),
+            }
             out.update({
                 'ok': True,
                 'reason': 'ok',
@@ -1164,6 +1206,14 @@ class ShipAttitudeErrorCorrector:
 
             ref_pts = np.float32([kp_ref[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
             cur_pts = np.float32([kp_cur[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+
+            # 记下这一批点：绘图层要拿它们把角点画到当前帧上
+            # （视频链路以前只在参考图画中画上标点，主画面上没有）。
+            self.last_match_points = {
+                'reference': [(float(p[0][0]), float(p[0][1])) for p in ref_pts],
+                'current': [(float(p[0][0]), float(p[0][1])) for p in cur_pts],
+                'num_matches': len(good),
+            }
 
             # ---- 步骤4：八点法求本质矩阵 ----
             K = camera_matrix

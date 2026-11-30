@@ -779,7 +779,7 @@ class ShipDetector:
         # ========== 绘制结果 ==========
         img_draw = draw_results(display_img.copy(), ships_info, params, size_info,
                                 trails=self.get_track_trails(),
-                                options=self.draw_options)
+                                options=self._draw_options_with_matches())
 
         params['size_info'] = size_info
         return img_draw, ships_info, params
@@ -1327,8 +1327,15 @@ class ShipDetector:
 
         if self.use_waterline_detection or self.use_optical_flow:
             try:
+                # 光流水线水线检测只用于**视频**链路。
+                #
+                # 图片模式下 self.prev_img 可能还是"上一张不同的图片"，
+                # 拿它做光流毫无意义（甚至会给出完全错误的水线），
+                # 所以图片一律走密度塌陷法。
+                is_video = str(self.source_context.get('source_type', 'image')) == 'video'
+                prev_for_flow = self.prev_img if is_video else None
                 edge_info = self.edge_extractor.extract_refined_edges(
-                    original_img, bbox_tuple, self.prev_img,
+                    original_img, bbox_tuple, prev_for_flow,
                     ship_id=track_id, distance=final_distance,
                     anchor_bottom=int(y2),
                     prior_bottom=prior_bottom,
@@ -1764,6 +1771,40 @@ class ShipDetector:
         return getattr(corrector, 'reference_color_frame', None)
 
     # ------------------------------------------------------------------
+    def get_last_attitude_match_points(self) -> Dict:
+        """
+        取最近一次姿态改正真正用到的匹配点（绘图层画角点用）
+
+        :return: ``{'num_matches': int,
+                     'reference_points': [(x, y), ...],
+                     'current_points': [(x, y), ...]}``
+        """
+        empty = {'num_matches': 0, 'reference_points': [], 'current_points': []}
+        corrector = self._attitude_corrector()
+        if corrector is None:
+            return empty
+        data = getattr(corrector, 'last_match_points', None) or {}
+        try:
+            num = int(data.get('num_matches') or 0)
+        except (TypeError, ValueError):
+            num = 0
+        return {
+            'num_matches': num,
+            'reference_points': list(data.get('reference') or []),
+            'current_points': list(data.get('current') or []),
+        }
+
+    def _draw_options_with_matches(self) -> Dict:
+        """绘图选项 + 最近一次的姿态匹配点（当前侧，画在主画面上）"""
+        options = dict(self.draw_options)
+        try:
+            options['match_points'] = (
+                self.get_last_attitude_match_points().get('current_points') or [])
+        except Exception as exc:
+            print(f"[姿态] 读取匹配点失败: {exc}")
+            options['match_points'] = []
+        return options
+
     def get_attitude_match_points(self, current_image=None, roi_boxes=None) -> Dict:
         """
         取参考图与当前帧的匹配特征点（界面可视化"是否真的匹配上"用）
@@ -1839,7 +1880,7 @@ class ShipDetector:
             return img
         return draw_results(img, ships_info, params or {}, size_info or {},
                             trails=self.get_track_trails(),
-                            options=self.draw_options)
+                            options=self._draw_options_with_matches())
 
     # ------------------------------------------------------------------
     def get_track_trails(self,

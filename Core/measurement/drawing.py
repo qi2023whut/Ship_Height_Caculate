@@ -974,7 +974,9 @@ def draw_results(img: np.ndarray,
         x1_s, y1_s, x2_s, y2_s = boxes_scaled[idx]
         seg_top, seg_bottom = seg_edges[idx]
         foreign_boxes = [r for j, r in enumerate(box_rects) if j != idx]
-        if opts.get('show_height_dimension', True) and ship.height > 0:
+        # 尺寸线只表达**像素上下沿**，与有没有测距无关：
+        # 没测出高度时也应该画出来，否则用户看不到"量的是哪一段"。
+        if opts.get('show_height_dimension', True):
             dim_layouts.append(_height_dimension_layout(
                 img, x1_s, y1_s, x2_s, y2_s, seg_top, seg_bottom,
                 base_f_thick, avoid=foreign_boxes))
@@ -1001,6 +1003,28 @@ def draw_results(img: np.ndarray,
                      water_color, max(1, base_f_thick), cv2.LINE_AA)
             draw_arrow(img, (x2_s + 20, wy_s), (x2_s + 24, wy_s),
                        water_color, max(1, base_f_thick))
+
+    # ---- 1.7 姿态角点（当前帧侧）---------------------------------
+    #
+    # 交付反馈"视频检测时没有在检测视频中将角点检测出来并显示"：
+    # 以前只在参考图（画中画）上标了参考侧的点，主画面上一个点都没有。
+    # 这里把最近一次姿态改正**真正用到**的当前侧匹配点画到主画面上，
+    # 与参考图上的点一一对应（同一批匹配）。
+    #
+    # 放在几何阶段（阶段一）：点属于"标记"，必须先画，
+    # 后面的文字阶段会主动避开这些标记。
+    if opts.get('show_match_points', True):
+        match_pts = opts.get('match_points') or []
+        scaled_pts = []
+        for pt in match_pts:
+            try:
+                scaled_pts.append((float(pt[0]) * scale_x,
+                                   float(pt[1]) * scale_y))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if scaled_pts:
+            draw_match_points(img, scaled_pts,
+                              caption=f'姿态角点 {len(scaled_pts)} 个')
 
     # ==================================================================
     # 阶段二 · 文字：互相避让，永远不会被线压住
@@ -1156,20 +1180,34 @@ def _draw_height_dimension(img: np.ndarray,
     dim_x = layout['dim_x']
     dim_color = (255, 255, 255)
 
-    # 延伸线（从被测段拉到尺寸线）
-    cv2.line(img, (layout['ext_from'], top), (layout['ext_to'], top),
-             dim_color, max(1, thickness - 1), cv2.LINE_AA)
-    cv2.line(img, (layout['ext_from'], bottom), (layout['ext_to'], bottom),
-             dim_color, max(1, thickness - 1), cv2.LINE_AA)
-    # 尺寸线本体
-    cv2.line(img, (dim_x, top + 8), (dim_x, bottom - 8), dim_color,
-             max(1, thickness), cv2.LINE_AA)
-    # 两端箭头（朝外）
+    ext_from = layout['ext_from']
+    ext_to = layout['ext_to']
+    dim_top = top + 8
+    dim_bottom = bottom - 8
     arrow_len = max(8, min(16, (bottom - top) // 6))
-    draw_arrow(img, (dim_x, top + 8), (dim_x, top + 8 - arrow_len),
-               dim_color, max(1, thickness))
-    draw_arrow(img, (dim_x, bottom - 8), (dim_x, bottom - 8 + arrow_len),
-               dim_color, max(1, thickness))
+
+    def _stroke(color, grow: int) -> None:
+        t_ext = max(1, thickness - 1) + grow
+        t_main = max(2, thickness) + grow
+        # 延伸线（从被测段拉到尺寸线）
+        cv2.line(img, (ext_from, top), (ext_to, top),
+                 color, t_ext, cv2.LINE_AA)
+        cv2.line(img, (ext_from, bottom), (ext_to, bottom),
+                 color, t_ext, cv2.LINE_AA)
+        # 尺寸线本体
+        cv2.line(img, (dim_x, dim_top), (dim_x, dim_bottom),
+                 color, t_main, cv2.LINE_AA)
+        # 两端箭头（朝外）
+        draw_arrow(img, (dim_x, dim_top), (dim_x, dim_top - arrow_len),
+                   color, t_main)
+        draw_arrow(img, (dim_x, dim_bottom), (dim_x, dim_bottom + arrow_len),
+                   color, t_main)
+
+    # 纯白细线在**亮船壳 / 亮天空**上等于隐形（交付反馈"白色的高度
+    # 指示线不显示了"）。这里与检测框用同一套办法：先用深色 halo 粗
+    # 画一遍把底色压下去，再用白色细画一遍，任何底色上都读得出来。
+    _stroke(BOX_HALO_COLOR, 2)
+    _stroke(dim_color, 0)
     return layout.get('band')
 
 
@@ -1565,21 +1603,36 @@ def draw_roi_results(img: np.ndarray,
                 seg_top = int(seg['y_top'] * scale_y)
             if seg.get('y_bottom') is not None:
                 seg_bottom = int(seg['y_bottom'] * scale_y)
-        height_m = float(getattr(ship, 'height', 0.0) or 0.0)
-        if height_m > 0:
-            dim_layouts.append(_height_dimension_layout(
-                img, x1_s, y1_s, x2_s, y2_s, seg_top, seg_bottom, thickness,
-                avoid=[r for j, r in enumerate(roi_box_rects) if j != idx]))
-        else:
-            dim_layouts.append(None)
+        dim_layouts.append(_height_dimension_layout(
+            img, x1_s, y1_s, x2_s, y2_s, seg_top, seg_bottom, thickness,
+            avoid=[r for j, r in enumerate(roi_box_rects) if j != idx]))
 
     dim_bands: List[Tuple[int, int, int, int]] = []
     for idx, (ship, (x1_s, y1_s, x2_s, y2_s)) in enumerate(entries):
         layout = dim_layouts[idx]
-        if layout is not None:
+        if layout is not None and opts.get('show_height_dimension', True):
             band = _draw_height_dimension(img, layout, thickness)
             if band:
                 dim_bands.append(band)
+
+    # ---- 4.5 姿态角点（当前帧侧）---------------------------------
+    #
+    # 交付反馈"视频检测时没有在检测视频中将角点检测出来并显示"：
+    # 以前参考图画中画上标了参考侧的点，主画面上却一个点都没有。
+    # 这里把最近一次姿态改正**真正用到**的当前侧匹配点画到主画面上，
+    # 与参考图上的点一一对应（同一批匹配）。
+    if opts.get('show_match_points', True):
+        match_pts = opts.get('match_points') or []
+        scaled_pts = []
+        for pt in match_pts:
+            try:
+                scaled_pts.append((float(pt[0]) * scale_x,
+                                   float(pt[1]) * scale_y))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if scaled_pts:
+            draw_match_points(img, scaled_pts,
+                              caption=f'姿态角点 {len(scaled_pts)} 个')
 
     # ---- 5. 文字阶段：信息卡片（整块在框外，每项独占一行）----
     placed: List[Tuple[int, int, int, int]] = []
@@ -1602,6 +1655,7 @@ def default_draw_options() -> Dict:
         'show_trails': True,
         'show_height_dimension': True,
         'show_segmentation': True,
+        'show_match_points': True,
         'max_trails': 5,
         # 滑动窗口长度：每条航迹最多画多少个历史点，超出的只保留最新的。
         # 默认 30 —— 尾迹的**长度**取决于这个点数除以检测频率：

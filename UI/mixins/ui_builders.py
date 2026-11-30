@@ -48,13 +48,13 @@ class UiBuildersMixin:
         # 每一页都套了滚动区域，表单本身可以横向滚动，所以这里的下限
         # 只保证"面板不至于被压成一条缝"，不必按内容撑到很宽 ——
         # 否则界面缩放到 150% 时左右两块下限相加就超过屏幕宽度了。
-        right_widget.setMinimumWidth(scale_px(520))
+        right_widget.setMinimumWidth(scale_px(640))
         main_splitter.addWidget(right_widget)
 
         # 设置分割器比例：右侧略宽（操作项多），两侧都能随窗口等比伸缩
-        main_splitter.setStretchFactor(0, 45)
-        main_splitter.setStretchFactor(1, 55)
-        main_splitter.setSizes([scale_px(660), scale_px(780)])
+        main_splitter.setStretchFactor(0, 42)
+        main_splitter.setStretchFactor(1, 58)
+        main_splitter.setSizes([scale_px(620), scale_px(940)])
 
     def _on_trail_options_changed(self) -> None:
         """把标注显示选项下发到检测器（尾迹开关、条数、尺寸标注）"""
@@ -86,6 +86,7 @@ class UiBuildersMixin:
                 max_trail_points=point_count,
                 show_height_dimension=bool(self.height_dimension_checkbox.isChecked()),
                 show_segmentation=bool(self.segmentation_overlay_checkbox.isChecked()),
+                show_match_points=bool(self.match_points_checkbox.isChecked()),
             )
         except Exception as exc:
             print(f"[显示] 更新标注选项失败: {exc}")
@@ -103,7 +104,7 @@ class UiBuildersMixin:
         'segmentation_checkbox',
         # 显示选项
         'trail_checkbox', 'height_dimension_checkbox',
-        'segmentation_overlay_checkbox',
+        'segmentation_overlay_checkbox', 'match_points_checkbox',
         # 其它开关
         'manual_override_checkbox', 'hardware_enable_checkbox',
         'hardware_laser_checkbox', 'hardware_ptz_checkbox',
@@ -727,6 +728,12 @@ class UiBuildersMixin:
         self.tab_widget = QTabWidget()
         self.tab_widget.setDocumentMode(True)
         self.tab_widget.setMovable(False)
+        # 8 个页签必须**一次全排开**：既不出省略号，也不出左右滚动箭头
+        # （箭头会把页签挤成两个字符，看不出是哪个功能）。
+        tab_bar = self.tab_widget.tabBar()
+        tab_bar.setExpanding(True)
+        tab_bar.setElideMode(Qt.ElideNone)
+        tab_bar.setUsesScrollButtons(False)
 
         # 选项卡1：检测结果（包含船舶信息和相机参数）
         tab_result = self._create_result_tab()
@@ -815,6 +822,14 @@ class UiBuildersMixin:
         self.main_measure_btn.setMinimumHeight(scale_px(45))
         self.main_measure_btn.clicked.connect(self._on_main_measure_clicked)
         layout.addWidget(self.main_measure_btn)
+
+        # 按钮用途提示：这个按钮只服务图片检测，视频是逐帧自动测量的
+        measure_hint = QLabel(
+            "仅用于图片检测：先选图 → 填好距离 → 点本按钮出高度；"
+            "视频为逐帧自动测量，无需点击。")
+        measure_hint.setProperty("role", "caption")
+        measure_hint.setWordWrap(True)
+        layout.addWidget(measure_hint)
 
         # 硬件接口控制卡片（保留）
         hardware_card = self._create_hardware_control_card()
@@ -1879,6 +1894,19 @@ class UiBuildersMixin:
         self.segmentation_overlay_checkbox.toggled.connect(
             self._on_trail_options_changed)
         display_layout.addWidget(self.segmentation_overlay_checkbox)
+
+        # 姿态角点：把参与姿态改正的 ORB 匹配点画在**当前帧**上。
+        # 参考图（画中画）上的参考侧点一直都有，主画面上以前没有，
+        # 视频链路里用户因此以为"检测不出角点"。
+        self.match_points_checkbox = QCheckBox("显示姿态角点")
+        self.match_points_checkbox.setChecked(True)
+        self.match_points_checkbox.setToolTip(
+            "在当前帧上标出参与姿态改正的 ORB 匹配点（与参考图画中画上的点一一对应）\n"
+            "视频为逐帧自动测量，角点会随每一帧自动刷新"
+        )
+        self.match_points_checkbox.toggled.connect(
+            self._on_trail_options_changed)
+        display_layout.addWidget(self.match_points_checkbox)
 
         scroll_layout.addWidget(display_group)
 

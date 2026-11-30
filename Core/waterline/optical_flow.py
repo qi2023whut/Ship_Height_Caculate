@@ -69,6 +69,24 @@ class ShipWaterlineDetector:
         self.waterline_prior_tolerance_px = 12  # 与先验允许的最大偏差（像素）
         self.waterline_prior_tolerance_ratio = 0.08  # 相对框高的偏差容限
 
+        # ---- 光流水线法参数（视频链路的水线主判据）------------------
+        #
+        # 交付需求："水线检测我是想用光流法来进行"。
+        #
+        # 判据（相干 / 湍动分离）：
+        # 船体是**刚体**，整块一起动 → 同一行内各点的垂直位移高度一致；
+        # 水面有波浪，各处位移不同 → 同一行内的垂直位移离散度明显更大。
+        # 于是"行内离散度"沿纵向的剖面，从船体的**相干**突变为水面的
+        # **湍动**，这个突变位置就是水线。
+        self.flow_ctx_up = 45          # ROI 上方额外取的上下文行数
+        self.flow_ctx_down = 45        # ROI 下方额外取的上下文行数
+        self.flow_ctx_x = 12           # 左右额外取的上下文列数
+        self.flow_turb_k = 2.5         # 水面湍动要超过船体相干基线的倍数
+        self.flow_turb_rel = 0.05      # 判据阈值相对"水面湍动水平"的比例
+        self.flow_turb_floor = 0.05    # 湍动绝对下限（像素），挡住"整幅都是纯色"
+        self.flow_min_body_rows = 4    # 判为"船体相干带"的最少连续行数
+        self.flow_sustain_rows = 3     # 水面湍动必须持续的��数
+
         # 时序滤波
         self.waterline_history = deque(maxlen=10)
         self.prev_gray = None
@@ -222,6 +240,199 @@ class ShipWaterlineDetector:
         }
 
     # ------------------------------------------------------------------
+    def detect_waterline_by_flow(self, prev_gray, curr_gray, search_roi,
+                                 frame_width=None, prior_row=None,
+                                 anchor_row=None):
+        """
+        光流水线检测水线（**视频链路的主判据**）
+
+        判据（相干 / 湍动分离）：
+
+        1. 在 ROI-B（检测框底边上下 30/15 px）**外扩上下文**的范围内算稠密
+           Farneback 流场；
+        2. 逐行统计垂直位移 ``vy`` 的**行内离散度** ``turb[y]``（IQR）：
+           船体是刚体、整块一起动 → 行内一致 → ``turb`` 很小；
+           水面有波浪 → 行内不一致 → ``turb`` 明显更大；
+        3. 先扣除**全局相机垂直运动**（船体带内 ``vy`` 的整体中位数），
+           得到残差流，隔离出"水面相对船体的运动"；
+        4. 水线 = 自上而下**第一处**"相干带 → 湍动带"的交界，
+           交界行做线性插值取亚像素；
+        5. 置信度 = 湍动对比度 + 湍动带厚度 + 与船底先验的一致性。
+
+        :param prev_gray: 上一帧灰度图
+        :param curr_gray: 当前帧灰度图
+        :param search_roi: ``(roi_x1, roi_y1, roi_x2, roi_y2)``
+        :param frame_width: 原图宽度（用于画线时左右延伸）
+        :param prior_row: 船底先验行（只用于置信度校验）
+        :param anchor_row: 检测框底边（船体带的上边界由此确定）
+        :return: 与 :meth:`detect_waterline_detailed` 同构的结果字典；
+                 判不出来时返回 None（调用方回退到密度塌陷法）
+        """
+        if prev_gray is None or curr_gray is None:
+            return None
+        if prev_gray.shape != curr_gray.shape:
+            return None
+        if search_roi is None:
+            return None
+
+        H, W = curr_gray.shape[:2]
+        rx1, ry1, rx2, ry2 = [int(v) for v in search_roi]
+        rx1 = max(0, min(rx1, W - 2))
+        rx2 = max(rx1 + 2, min(rx2, W))
+        ry1 = max(0, min(ry1, H - 2))
+        ry2 = max(ry1 + 2, min(ry2, H))
+
+        # ---- 外扩上下文：光流需要足够的上下文才算得准 ----
+        cy1 = max(0, ry1 - self.flow_ctx_up)
+        cy2 = min(H, ry2 + self.flow_ctx_down)
+        cx1 = max(0, rx1 - self.flow_ctx_x)
+        cx2 = min(W, rx2 + self.flow_ctx_x)
+
+        prev_crop = prev_gray[cy1:cy2, cx1:cx2]
+        curr_crop = curr_gray[cy1:cy2, cx1:cx2]
+        if prev_crop.size == 0 or prev_crop.shape[0] < 12 or prev_crop.shape[1] < 12:
+            return None
+
+        flow = self.compute_optical_flow(prev_crop, curr_crop)
+        if flow is None:
+            return None
+
+        vy = flow[:, :, 1].astype(np.float64)
+        ch = vy.shape[0]
+        row_med = np.median(vy, axis=1)
+
+        # ---- 船体带（框底以上的那段 ROI）----------------------------
+        if anchor_row is None:
+            anchor_row = ry2 - self.waterline_roi_down_offset
+        anchor_row = int(max(ry1, min(int(anchor_row), ry2)))
+        hull_lo = max(0, min(ch, ry1 - cy1))
+        hull_hi = max(hull_lo + 1, min(ch, anchor_row - cy1))
+
+        # ---- 扣除全局相机垂直运动 ------------------------------------
+        band = row_med[hull_lo:hull_hi]
+        camera_vy = float(np.median(band)) if band.size else 0.0
+        resid = vy - camera_vy
+
+        # ---- 逐行湍动度（残差垂直位移的行内 IQR）--------------------
+        q75 = np.percentile(resid, 75, axis=1)
+        q25 = np.percentile(resid, 25, axis=1)
+        turb = np.maximum(q75 - q25, 0.0)
+
+        # ---- 相干基线：船体带的湍动水平 ------------------------------
+        hull_turb = turb[hull_lo:hull_hi]
+        if hull_turb.size == 0:
+            return None
+        base = float(np.percentile(hull_turb, 30))
+
+        # ---- 水面湍动水平 ---------------------------------------------
+        #
+        # ROI 下方那一段是"纯水面"，它的湍动中位数就是判据的**参照尺度**。
+        #
+        # 阈值必须**相对**这个尺度，不能写死成绝对像素数：
+        #   · 绝对阈值在平静水面（湍动 0.1 px）时会永远判不出来；
+        #   · 绝对阈值在涌浪（湍动 5 px）时会早早就触发，定位到水面之上。
+        # 相对阈值（默认水面的 5%）刚好落在"湍动刚开始出现"的位置，
+        # 那就是船-水的交界。
+        w_lo = max(0, min(ch, ry2 - cy1))
+        w_hi = max(w_lo + 1, min(ch, w_lo + 30))
+        water_rows = turb[w_lo:w_hi]
+        if water_rows.size:
+            water_level = float(np.median(water_rows))
+        else:
+            water_level = float(np.max(turb)) if turb.size else 0.0
+
+        thr = max(self.flow_turb_k * base,
+                  self.flow_turb_rel * water_level,
+                  self.flow_turb_floor)
+
+        # ---- 找"相干 → 湍动"的交界 ----------------------------------
+        coherent = turb <= thr
+        cross = None
+        run = 0
+        for r in range(ch):
+            if coherent[r]:
+                run += 1
+                continue
+            if run >= self.flow_min_body_rows:
+                cross = r
+                break
+            run = 0
+        if cross is None or cross <= 0:
+            return None
+
+        # 湍动必须持续（否则只是船体内部的一条纹理）
+        tail = turb[cross + 1: cross + 1 + self.flow_sustain_rows]
+        if tail.size < self.flow_sustain_rows or float(np.mean(tail)) <= thr:
+            return None
+
+        # ---- 亚像素位置（交界行线性插值）-----------------------------
+        t_prev = float(turb[cross - 1])
+        t_cur = float(turb[cross])
+        if t_cur > t_prev:
+            frac = float(min(max((thr - t_prev) / (t_cur - t_prev), 0.0), 1.0))
+        else:
+            frac = 0.0
+        sub_row = (cross - 1) + frac
+        y_global = cy1 + sub_row
+
+        # ---- 置信度 ----------------------------------------------------
+        #
+        # 四个分量，各自有独立证据：
+        #   c_body     框底以上的船体带是不是**整片相干**（是刚体的证据）
+        #   c_water    框底以下是不是**整片湍动**（那里确实是水的证据）
+        #   c_contrast 交界处湍动**跳变**有多陡（边界清晰度的证据）
+        #   c_prior    与船底先验是否一致（外部校验）
+        c_body = 1.0
+        if hull_turb.size:
+            c_body = float(np.mean(hull_turb <= thr))
+        c_water = 1.0
+        if water_rows.size:
+            c_water = float(np.mean(water_rows > thr))
+        c_contrast = float(min(max((t_cur - t_prev) / max(t_cur, 1e-6), 0.0), 1.0))
+        c_support = float(min(max(float(np.mean(tail)) / max(thr * 2.0, 1e-6),
+                                  0.0), 1.0))
+        if prior_row is not None:
+            tol = max(float(self.waterline_prior_tolerance_px), 1.0)
+            c_prior = float(np.exp(-(((y_global - float(prior_row)) / tol) ** 2)))
+        else:
+            c_prior = 0.7
+        confidence = float(min(max(
+            0.30 * c_body + 0.25 * c_water + 0.15 * c_contrast
+            + 0.10 * c_support + 0.20 * c_prior, 0.0), 1.0))
+
+        # ---- 拟合水平线 ----------------------------------------------
+        extension = 50
+        limit = int(frame_width) if frame_width else W
+        x1_line = max(0, int(rx1 - extension))
+        x2_line = min(limit, int(rx2 + extension))
+        line = (x1_line, int(round(y_global)), x2_line, int(round(y_global)))
+
+        return {
+            'y': int(round(y_global)),
+            'y_float': float(y_global),
+            'confidence': confidence,
+            'line': line,
+            'method': 'optical_flow',
+            'profile': {
+                'method': 'optical_flow',
+                'turbulence': turb,
+                'base': base,
+                'water_level': water_level,
+                'threshold': thr,
+                'cross_row': cross,
+                'sub_row': sub_row,
+                'camera_vy': camera_vy,
+                'contrast': c_contrast,
+                'support': c_support,
+                'c_body': c_body,
+                'c_water': c_water,
+                'roi_width': rx2 - rx1,
+            },
+            'roi': (rx1, ry1, rx2, ry2),
+            'roi_width': rx2 - rx1,
+        }
+
+    # ------------------------------------------------------------------
     def detect_waterline_in_search_roi(self, search_roi_frame, search_roi,
                                        frame_width, prior_row=None):
         """
@@ -312,6 +523,7 @@ class ShipWaterlineDetector:
             'y_float': float(y_global),
             'confidence': confidence,
             'line': line,
+            'method': 'density_collapse',
             'profile': profile,
             'roi': (roi_x1, roi_y1, roi_x2, roi_y2),
             'roi_width': roi_w,
@@ -480,7 +692,8 @@ class ShipWaterlineDetector:
 
         return waterline, waterline_search_roi, detections, ship_box
 
-    def process_box(self, frame, ship_box, anchor_bottom=None, prior_bottom=None):
+    def process_box(self, frame, ship_box, anchor_bottom=None, prior_bottom=None,
+                    prev_frame=None):
         """
         核心方法：针对指定的船舶框进行水线提取（不运行独立YOLO）
 
@@ -489,6 +702,8 @@ class ShipWaterlineDetector:
         :param anchor_bottom: 水线搜索 ROI 的锚点（默认检测框底边）
         :param prior_bottom: 船底先验（分割掩膜下沿）。只用于**置信度**
             与一致性校验，不参与决定搜索区域。
+        :param prev_frame: 上一帧。给了就**先走光流水线**（视频链路的主判据），
+            光流判不出来才回退到密度塌陷法（图片链路只能走密度法）。
         :return: ``(waterline, waterline_search_roi, info)``；
                  ``info`` 含置信度与剖面统计，失败时为 None
         """
@@ -505,10 +720,27 @@ class ShipWaterlineDetector:
                 x1, y1, x2, y2 = waterline_search_roi
                 search_roi_frame = frame[y1:y2, x1:x2]
 
-                # 在指定ROI内检测水线
-                info = self.detect_waterline_detailed(
-                    search_roi_frame, waterline_search_roi, frame.shape[1],
-                    prior_row=prior_bottom)
+                # 水线检测：**光流优先，密度法回退**
+                #
+                # 交付需求"水线检测用光流法"：只要有真正的上一帧，
+                # 就先走光流水线（相干/湍动分离）；光流判不出来
+                # （纯色画面、镜头没动、水面太平）再回退到密度塌陷法，
+                # 并在结果里**标明用的是哪一种**，不假装两者等价。
+                info = None
+                if prev_frame is not None:
+                    try:
+                        info = self.detect_waterline_by_flow(
+                            _to_gray(prev_frame), _to_gray(frame),
+                            waterline_search_roi, frame.shape[1],
+                            prior_row=prior_bottom,
+                            anchor_row=anchor_bottom)
+                    except Exception as exc:
+                        print(f"[光流水线] 异常，回退密度法: {exc}")
+                        info = None
+                if info is None:
+                    info = self.detect_waterline_detailed(
+                        search_roi_frame, waterline_search_roi, frame.shape[1],
+                        prior_row=prior_bottom)
                 if info is not None:
                     waterline = info['line']
 
@@ -679,9 +911,11 @@ class ShipEdgeExtractor:
             ship_box = (x1, y1, x2, y2)
 
             # 2. 调用核心方法探测水线（ROI-B 贴着检测框底边）
+            #
+            # 有上一帧 → 光流水线；没有 → 密度塌陷法（图片链路）。
             waterline, waterline_roi, wl_info = self.waterline_detector.process_box(
                 image, ship_box, anchor_bottom=anchor_bottom,
-                prior_bottom=prior_bottom)
+                prior_bottom=prior_bottom, prev_frame=prev_image)
 
             # 3. 光流运动补偿：把上一帧水线推算到当前帧
             flow_shift = 0.0
@@ -735,6 +969,8 @@ class ShipEdgeExtractor:
                     'flow_predicted_y': flow_predicted_y,
                     'waterline_confidence': float(confidence),
                     'waterline_profile': (wl_info or {}).get('profile'),
+                    'waterline_method': (wl_info or {}).get('method',
+                                                             'density_collapse'),
                 }
             else:
                 # 当前帧没探测到水线：若光流能推算出位置，就用它（置信度更低）
@@ -746,6 +982,7 @@ class ShipEdgeExtractor:
                         'waterline_roi': waterline_roi,
                         'flow_shift': flow_shift,
                         'flow_predicted_y': flow_predicted_y,
+                        'waterline_method': 'optical_flow',
                     }
                 return {
                     'top_edge': (y1, 0.0),
@@ -753,6 +990,7 @@ class ShipEdgeExtractor:
                     'waterline_roi': waterline_roi,
                     'flow_shift': flow_shift,
                     'flow_predicted_y': None,
+                    'waterline_method': None,
                 }
 
         except Exception as e:
