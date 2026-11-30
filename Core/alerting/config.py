@@ -15,7 +15,7 @@
 import json
 import os
 import re
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from ..utils.app_paths import get_user_data_root
@@ -173,44 +173,6 @@ def level_color_bgr(level: str,
     return LEVEL_COLOR_PALETTE[rank % len(LEVEL_COLOR_PALETTE)]
 
 
-@dataclass
-class AlertContact:
-    """
-    预警联系人
-
-    :param name: 姓名
-    :param phone: 电话
-    :param min_level: 关注的最低等级（达到该等级才通知此人）
-    """
-    name: str = ''
-    phone: str = ''
-    min_level: str = '一级'
-
-    def to_dict(self) -> Dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: Dict) -> 'AlertContact':
-        return cls(
-            name=str(data.get('name', '') or ''),
-            phone=str(data.get('phone', '') or ''),
-            min_level=str(data.get('min_level', '一级') or '一级'),
-        )
-
-    def should_notify(self, level: str,
-                      levels: Optional[Dict[str, float]] = None) -> bool:
-        """
-        该联系人是否需要收到这个等级的预警
-
-        :param level: 本次事件的等级名
-        :param levels: 当前配置的 ``{等级名: 触发高度}``；
-            给了就用它排严重度，自建等级也能正确比较
-        """
-        mine = level_rank(self.min_level, levels)
-        theirs = level_rank(level, levels)
-        if mine < 0 or theirs < 0:
-            return False
-        return theirs >= mine
 
 
 @dataclass
@@ -222,14 +184,12 @@ class BridgeAlertConfig:
     :param threshold_m: 桥梁通航净空（米）—— 最高等级通常就等于它
     :param levels: 等级定义 ``{等级名: 绝对触发高度(米)}``，按等级递增
     :param level_mode: ``absolute``（绝对高度，米）/ ``ratio``（旧版倍数，读取时迁移）
-    :param contacts: 联系人列表
     """
     enabled: bool = True
     threshold_m: float = DEFAULT_CLEARANCE_M
     levels: Dict[str, float] = field(
         default_factory=lambda: default_level_thresholds(DEFAULT_CLEARANCE_M))
     level_mode: str = 'absolute'
-    contacts: List[AlertContact] = field(default_factory=list)
 
     # ------------------------------------------------------------------
     # 持久化
@@ -245,7 +205,6 @@ class BridgeAlertConfig:
             'threshold_m': float(self.threshold_m),
             'levels': {str(k): float(v) for k, v in self.levels.items()},
             'level_mode': 'absolute',
-            'contacts': [c.to_dict() for c in self.contacts],
         }
 
     @classmethod
@@ -276,15 +235,11 @@ class BridgeAlertConfig:
         if not levels:
             levels = default_level_thresholds(threshold)
 
-        contacts = [AlertContact.from_dict(c) for c in (data.get('contacts') or [])
-                    if isinstance(c, dict)]
-
         return cls(
             enabled=bool(data.get('enabled', True)),
             threshold_m=threshold,
             levels=levels,
             level_mode=mode,
-            contacts=contacts,
         )
 
     @classmethod
@@ -353,14 +308,6 @@ class BridgeAlertConfig:
                        for name in self.sorted_levels()),
                       key=lambda item: item[1])
 
-    def add_contact(self, contact: AlertContact) -> None:
-        self.contacts.append(contact)
-
-    def remove_contact(self, index: int) -> bool:
-        if 0 <= index < len(self.contacts):
-            del self.contacts[index]
-            return True
-        return False
 
     def apply_clearance(self, clearance_m: float, level_count: int = 3) -> None:
         """

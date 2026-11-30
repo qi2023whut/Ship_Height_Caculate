@@ -13,7 +13,7 @@
 所以这里只留时间戳、MMSI、高度、来源文件路径这些轻量字段。
 """
 import datetime
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from .config import (BridgeAlertConfig, level_color_bgr, level_rank)
@@ -38,7 +38,6 @@ class OverHeightEvent:
     :param frame_index: 帧号
     :param distance_m: 测距距离（米）
     :param confidence: 检测置信度
-    :param notified: 已通知的联系人姓名列表
     """
     event_time: str = ''
     height_m: float = 0.0
@@ -55,7 +54,6 @@ class OverHeightEvent:
     frame_index: int = 0
     distance_m: float = 0.0
     confidence: float = 0.0
-    notified: List[str] = field(default_factory=list)
 
     @property
     def color_bgr(self) -> tuple:
@@ -86,7 +84,6 @@ class OverHeightEvent:
             'frame_index': int(self.frame_index),
             'distance_m': float(self.distance_m),
             'confidence': float(self.confidence),
-            'notified': '、'.join(self.notified),
             'acknowledged': 0,
             'ack_time': '',
             'notes': '',
@@ -150,8 +147,6 @@ def evaluate(height_m: float,
         return None
 
     threshold = float(config.threshold_m)
-    notified = [c.name for c in config.contacts
-                if c.name and c.should_notify(level, config.levels)]
     level_threshold = float(config.levels.get(level, 0.0) or 0.0)
 
     return OverHeightEvent(
@@ -169,7 +164,6 @@ def evaluate(height_m: float,
         frame_index=int(frame_index or 0),
         distance_m=float(distance_m or 0.0),
         confidence=float(confidence or 0.0),
-        notified=notified,
     )
 
 

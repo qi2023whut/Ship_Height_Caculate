@@ -31,7 +31,7 @@ from PyQt5.QtWidgets import (
 )
 
 from Core.alerting.config import (
-    LEVEL_ORDER, AlertContact, BridgeAlertConfig,
+    LEVEL_ORDER, BridgeAlertConfig,
 )
 from .style import scale_px
 
@@ -130,9 +130,9 @@ class AlertPanel(QWidget):
         self.config: BridgeAlertConfig = BridgeAlertConfig.load()
         self._events: List[Dict[str, Any]] = []
         self._rows: List[Dict[str, Any]] = []   # 最近一次查询结果（导出用）
+        self._session_id: str = ''              # 当前检测会话号（「本次会话」筛选用）
 
         self._build_ui()
-        self._load_contacts_to_table()
         self._apply_config_to_ui()
         self.refresh()
 
@@ -249,34 +249,6 @@ class AlertPanel(QWidget):
         tform.addRow(btn_row)
         top_row.addWidget(threshold_group)
 
-        # ---- 联系人 ----
-        contact_group = QGroupBox("预警联系人")
-        c_lay = QVBoxLayout(contact_group)
-        c_lay.setContentsMargins(scale_px(12), scale_px(10), scale_px(12), scale_px(10))
-        c_lay.setSpacing(scale_px(6))
-
-        self.contact_table = _mk_table(['姓名', '电话', '关注等级'],
-                                       stretch_col=1)
-        # 联系人表**要能直接编辑**（姓名/电话就地改），
-        # 关注等级用下拉框选，避免手打错字。
-        self.contact_table.setEditTriggers(
-            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
-            | QAbstractItemView.AnyKeyPressed)
-        self.contact_table.setMinimumHeight(scale_px(120))
-        self.contact_table.itemChanged.connect(self._on_contact_edited)
-        c_lay.addWidget(self.contact_table)
-
-        c_btn = QHBoxLayout()
-        add_btn = QPushButton("新增联系人")
-        add_btn.clicked.connect(self._on_add_contact)
-        del_btn = QPushButton("删除选中")
-        del_btn.clicked.connect(self._on_remove_contact)
-        c_btn.addWidget(add_btn)
-        c_btn.addWidget(del_btn)
-        c_btn.addStretch()
-        c_lay.addLayout(c_btn)
-        top_row.addWidget(contact_group)
-
         root.addLayout(top_row)
 
         # ---- 等级说明 ----
@@ -284,8 +256,7 @@ class AlertPanel(QWidget):
             '等级按「绝对高度」判定：实测高度达到哪一档的触发高度，就报哪一档'
             '（取满足条件的最严重一档）。'
             '例如净空 30 m、一级 25 m / 二级 28 m / 三级 30 m 时，'
-            '测得 28.4 m 报二级，测得 31 m 报三级。'
-            '联系人只接收达到其"关注等级"及以上的预警。')
+            '测得 28.4 m 报二级，测得 31 m 报三级。')
         level_hint.setProperty("role", "caption")
         level_hint.setWordWrap(True)
         root.addWidget(level_hint)
@@ -333,6 +304,19 @@ class AlertPanel(QWidget):
         filter_row2 = QHBoxLayout()
         filter_row2.setSpacing(scale_px(6))
 
+        filter_row2.addWidget(QLabel("来源:"))
+        self.filter_source = QComboBox()
+        self.filter_source.addItem("全部", "")
+        self.filter_source.addItem("图片", "image")
+        self.filter_source.addItem("视频", "video")
+        self.filter_source.currentIndexChanged.connect(self.refresh)
+        filter_row2.addWidget(self.filter_source)
+
+        self.filter_session_only = QCheckBox("本次会话")
+        self.filter_session_only.setToolTip("只看当前这次检测产生的事件")
+        self.filter_session_only.toggled.connect(self.refresh)
+        filter_row2.addWidget(self.filter_session_only)
+
         filter_row2.addWidget(QLabel("时间:"))
         self.filter_range = QComboBox()
         for text, days in (("全部", -1), ("今天", 0), ("最近 7 天", 7),
@@ -370,7 +354,7 @@ class AlertPanel(QWidget):
         # 时间戳直接显示成「2026-03-…」。宁可让表格出横向滚动条。
         self.event_table = _mk_table([
             '时间', 'MMSI', '高度(m)', '触发(m)', '净空(m)', '等级',
-            '来源', '距离(m)', '已处理',
+            '来源', '距离(m)', '已处理', '检测时间',
         ])
         self.event_table.setSortingEnabled(True)
         e_lay.addWidget(self.event_table)
@@ -437,9 +421,7 @@ class AlertPanel(QWidget):
         交付需求："超高事件记录中选择等级要与我创建的等级一致"——
         建了三级就显示三级，新建了第四级就显示四级，删掉一级就同步少一级。
 
-        影响两处下拉：
-        · 事件表上方的「等级」筛选
-        · 联系人表里的「关注等级」
+        影响的是事件表上方的「等级」筛选下拉。
         """
         names = self._level_choices()
 
@@ -454,29 +436,6 @@ class AlertPanel(QWidget):
             idx = combo.findData(current) if current else -1
             combo.setCurrentIndex(idx if idx >= 0 else 0)
             combo.blockSignals(False)
-
-        table = getattr(self, 'contact_table', None)
-        if table is None:
-            return
-        for r in range(table.rowCount()):
-            cell = table.cellWidget(r, 2)
-            if not isinstance(cell, QComboBox):
-                continue
-            selected = cell.currentText().strip()
-            cell.blockSignals(True)
-            cell.clear()
-            for name in names:
-                cell.addItem(name)
-            idx = cell.findText(selected)
-            if idx < 0:
-                if selected:
-                    # 配置里已经删掉的等级，保留在名单里但不让它选错
-                    cell.addItem(selected)
-                    idx = cell.count() - 1
-                else:
-                    idx = 0
-            cell.setCurrentIndex(max(0, idx))
-            cell.blockSignals(False)
 
     def _fill_level_table(self) -> None:
         """把配置里的等级写进等级表"""
@@ -601,7 +560,6 @@ class AlertPanel(QWidget):
         """恢复默认设置"""
         self.config = BridgeAlertConfig()
         self._apply_config_to_ui()
-        self._load_contacts_to_table()
         self._push_to_detector()
 
     def _push_to_detector(self) -> None:
@@ -624,86 +582,6 @@ class AlertPanel(QWidget):
             detector.set_alert_callback(self.on_over_height)
         except Exception as exc:
             print(f"[预警] 回调注册失败: {exc}")
-
-    # ==================================================================
-    # 联系人
-    # ==================================================================
-    def _load_contacts_to_table(self) -> None:
-        self.contact_table.blockSignals(True)
-        self.contact_table.setRowCount(0)
-        for c in self.config.contacts:
-            row = self.contact_table.rowCount()
-            self.contact_table.insertRow(row)
-            self.contact_table.setItem(row, 0, QTableWidgetItem(c.name))
-            self.contact_table.setItem(row, 1, QTableWidgetItem(c.phone))
-            self.contact_table.setCellWidget(row, 2, self._make_level_combo(c.min_level))
-        self.contact_table.blockSignals(False)
-
-    def _make_level_combo(self, level: str) -> QComboBox:
-        """生成"关注等级"下拉（避免手打错字）"""
-        combo = QComboBox()
-        for name in self._level_choices():
-            combo.addItem(name)
-        text = str(level or '').strip()
-        idx = combo.findText(text)
-        if idx < 0:
-            if text:
-                combo.addItem(text)
-                idx = combo.count() - 1
-            else:
-                idx = 0
-        combo.setCurrentIndex(max(0, idx))
-        combo.currentIndexChanged.connect(self._on_contact_edited)
-        return combo
-
-    def _on_contact_edited(self) -> None:
-        """联系人表格内容变化 → 立即收集到配置"""
-        self._collect_contacts()
-
-    def _on_add_contact(self) -> None:
-        """新增一行联系人（默认关注最轻的一档）"""
-        row = self.contact_table.rowCount()
-        self.contact_table.insertRow(row)
-        self.contact_table.setItem(row, 0, QTableWidgetItem(''))
-        self.contact_table.setItem(row, 1, QTableWidgetItem(''))
-        self.contact_table.setCellWidget(
-            row, 2, self._make_level_combo(self.config.first_level()))
-        # 让用户直接填第 0 列
-        cell = self.contact_table.item(row, 0)
-        if cell is not None:
-            self.contact_table.editItem(cell)
-
-    def _on_remove_contact(self) -> None:
-        """删除选中的联系人"""
-        rows = {i.row() for i in self.contact_table.selectedIndexes()}
-        if not rows:
-            QMessageBox.information(self, "超限预警", "请先选中要删除的联系人。")
-            return
-        for r in sorted(rows, reverse=True):
-            self.contact_table.removeRow(r)
-        self._collect_contacts()
-
-    def _collect_contacts(self) -> None:
-        """从表格收集联系人到配置"""
-        contacts: List[AlertContact] = []
-        for r in range(self.contact_table.rowCount()):
-            def cell(idx: int) -> str:
-                it = self.contact_table.item(r, idx)
-                return it.text().strip() if it is not None else ''
-            combo = self.contact_table.cellWidget(r, 2)
-            level = combo.currentText().strip() if combo is not None else ''
-            if not level:
-                it = self.contact_table.item(r, 2)
-                level = it.text().strip() if it is not None else ''
-            contacts.append(AlertContact(
-                name=cell(0), phone=cell(1),
-                min_level=level or self.config.first_level(),
-            ))
-        self.config.contacts = contacts
-
-    def commit_contacts(self) -> None:
-        """表格内容变化后由外部调用，收集到配置"""
-        self._collect_contacts()
 
     # ==================================================================
     # 事件
@@ -752,6 +630,19 @@ class AlertPanel(QWidget):
     # ------------------------------------------------------------------
     # 查询条件
     # ------------------------------------------------------------------
+    def set_session(self, session_id: str) -> None:
+        """记录当前检测会话号（供「本次会话」筛选使用）"""
+        self._session_id = str(session_id or '')
+        self.refresh()
+
+    def _current_session_id(self) -> str:
+        """当前会话号：优先用外部告知的，其次从检测器取"""
+        if self._session_id:
+            return self._session_id
+        detector = getattr(self, 'detector', None)
+        store = getattr(detector, 'track_store', None) if detector else None
+        return str(getattr(store, 'session_id', '') or '')
+
     def _collect_filters(self) -> Dict[str, Any]:
         """
         收集界面上的筛选条件
@@ -767,6 +658,15 @@ class AlertPanel(QWidget):
         level = self.filter_level.currentData()
         if level:
             kwargs['alert_level'] = str(level)
+
+        source = self.filter_source.currentData()
+        if source:
+            kwargs['source_type'] = str(source)
+
+        if self.filter_session_only.isChecked():
+            session_id = self._current_session_id()
+            if session_id:
+                kwargs['session_id'] = session_id
 
         if self.filter_pending_only.isChecked():
             kwargs['acknowledged'] = 0
@@ -791,6 +691,12 @@ class AlertPanel(QWidget):
         self.filter_level.blockSignals(True)
         self.filter_level.setCurrentIndex(0)
         self.filter_level.blockSignals(False)
+        self.filter_source.blockSignals(True)
+        self.filter_source.setCurrentIndex(0)
+        self.filter_source.blockSignals(False)
+        self.filter_session_only.blockSignals(True)
+        self.filter_session_only.setChecked(False)
+        self.filter_session_only.blockSignals(False)
         self.filter_pending_only.blockSignals(True)
         self.filter_pending_only.setChecked(False)
         self.filter_pending_only.blockSignals(False)
@@ -805,26 +711,41 @@ class AlertPanel(QWidget):
     def refresh(self) -> None:
         """按当前筛选条件从数据库重新载入事件列表"""
         rows: List[Dict[str, Any]] = []
+        total = 0
+        pending_total = 0
         filters = self._collect_filters()
+        count_filters = {k: v for k, v in filters.items() if k != 'limit'}
         if self.db_manager is not None:
             try:
                 rows = self.db_manager.query_over_height_events(**filters)
+                # 「共 N 条」必须用数据库的真实计数，不能用 len(rows)
+                # —— len(rows) 被 limit 截断过，显示条数少的时候会把
+                # "还有多少条" 一起算错。
+                total = int(self.db_manager.count_over_height_events(
+                    **count_filters))
+                pending_total = int(self.db_manager.count_over_height_events(
+                    acknowledged=0, **count_filters))
             except Exception as exc:
                 print(f"[预警] 读取事件失败: {exc}")
                 rows = []
         else:
             # 没有数据库时退回到内存记录（按同样条件过滤）
             rows = self._filter_local(self._events, filters)
+            total = len(rows)
+            pending_total = sum(
+                1 for r in rows if not int(r.get('acknowledged', 0) or 0))
 
-        # 内存里尚未入库的也要能看到
-        known = {str(r.get('event_time')) + '|' + str(r.get('mmsi')) + '|' +
-                 str(r.get('height_m')) for r in rows}
-        for ev in self._events:
-            key = (str(ev.get('event_time')) + '|' + str(ev.get('mmsi')) + '|' +
-                   str(ev.get('height_m')))
+        # 内存里尚未入库的也要能看到，但**必须同样过筛**，
+        # 否则"只看待处理""限定等级"时仍会冒出不该显示的记录。
+        local = self._filter_local(self._events, filters)
+        known = {self._event_key(r) for r in rows}
+        for ev in local:
+            key = self._event_key(ev)
             if key not in known:
                 rows.insert(0, ev)
                 known.add(key)
+                total += 1
+                pending_total += 0 if int(ev.get('acknowledged', 0) or 0) else 1
 
         self._rows = rows
 
@@ -847,6 +768,7 @@ class AlertPanel(QWidget):
                 str(r.get('source_type', '')),
                 f"{float(r.get('distance_m', 0) or 0):.0f}",
                 '是' if ack else '否',
+                str(r.get('detected_at', '') or '--'),
             ]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -871,12 +793,28 @@ class AlertPanel(QWidget):
                     item.setToolTip(text)
         table.setSortingEnabled(sorting)
 
-        self._update_stat(rows)
+        self._update_stat(rows, total, pending_total)
+
+    @staticmethod
+    def _event_key(ev: Dict[str, Any]) -> str:
+        """
+        事件去重键
+
+        只用「时间 + 船号 + 高度」会误合并：同一段视频里两次测到同一艘船
+        高度相同时就是两条不同的记录。这里补上会话号与帧号。
+        """
+        return '|'.join([
+            str(ev.get('session_id', '') or ''),
+            str(ev.get('event_time', '') or ''),
+            str(ev.get('mmsi', '') or ''),
+            f"{float(ev.get('height_m', 0) or 0):.2f}",
+            str(ev.get('frame_index', '') or ''),
+        ])
 
     @staticmethod
     def _filter_local(rows: List[Dict[str, Any]],
                       filters: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """无数据库时按同样条件过滤内存记录"""
+        """按同样条件过滤内存记录（与数据库查询口径一致）"""
         out = list(rows)
         mmsi = filters.get('mmsi')
         if mmsi:
@@ -884,6 +822,13 @@ class AlertPanel(QWidget):
         level = filters.get('alert_level')
         if level:
             out = [r for r in out if str(r.get('alert_level', '')) == str(level)]
+        source = filters.get('source_type')
+        if source:
+            out = [r for r in out if str(r.get('source_type', '')) == str(source)]
+        session_id = filters.get('session_id')
+        if session_id:
+            out = [r for r in out
+                   if str(r.get('session_id', '')) == str(session_id)]
         if filters.get('acknowledged') == 0:
             out = [r for r in out if not int(r.get('acknowledged', 0) or 0)]
         since = filters.get('since')
@@ -891,10 +836,14 @@ class AlertPanel(QWidget):
             out = [r for r in out if str(r.get('event_time', '')) >= str(since)]
         return out
 
-    def _update_stat(self, rows: List[Dict[str, Any]]) -> None:
+    def _update_stat(self, rows: List[Dict[str, Any]],
+                      total: Optional[int] = None,
+                      pending_total: Optional[int] = None) -> None:
         """更新统计条：总数 / 待处理 / 分等级计数 / 最大超阈倍数"""
-        total = len(rows)
-        pending = sum(1 for r in rows if not int(r.get('acknowledged', 0) or 0))
+        shown = len(rows)
+        total = shown if total is None else int(total)
+        pending = (sum(1 for r in rows if not int(r.get('acknowledged', 0) or 0))
+                   if pending_total is None else int(pending_total))
         by_level: Dict[str, int] = {}
         max_ratio = 0.0
         max_height = 0.0
@@ -914,7 +863,10 @@ class AlertPanel(QWidget):
             f"{name} {by_level.get(name, 0)}"
             for name in ordered if by_level.get(name, 0)
         )
-        text = (f'共 {total} 条，待处理 {pending} 条'
+        head = f'共 {total} 条'
+        if shown < total:
+            head += f'（只显示前 {shown} 条，下面的统计基于这 {shown} 条）'
+        text = (f'{head}，待处理 {pending} 条'
                 f'　|　最高 {max_height:.2f} m，最大超阈 {max_ratio:.2f} 倍')
         if level_bits:
             text += f'　|　{level_bits}'
@@ -1050,7 +1002,7 @@ class AlertPanel(QWidget):
         导出事件列表到 CSV
 
         导出的是**当前筛选条件下的全部记录**（含来源文件、帧号、距离、
-        置信度、已通知人等完整字段），而不是界面上那几列的残缺版本。
+        置信度、检测时间等完整字段），而不是界面上那几列的残缺版本。
         """
         try:
             from Core.utils.app_paths import get_export_dir
@@ -1067,12 +1019,13 @@ class AlertPanel(QWidget):
         try:
             with open(path, 'w', newline='', encoding='utf-8-sig') as fh:
                 writer = csv.writer(fh)
-                writer.writerow(['时间', 'MMSI', '高度(m)', '阈值(m)', '超阈(倍)',
-                                 '等级', '来源类型', '来源文件', '帧号', '距离(m)',
-                                 '置信度', '已通知', '已复位', '会话', '航迹', '备注'])
+                writer.writerow(['时间', '检测时间', 'MMSI', '高度(m)', '阈值(m)',
+                                 '超阈(倍)', '等级', '来源类型', '来源文件', '帧号',
+                                 '距离(m)', '置信度', '已复位', '会话', '航迹', '备注'])
                 for r in rows:
                     writer.writerow([
                         r.get('event_time', ''),
+                        r.get('detected_at', ''),
                         r.get('mmsi', ''),
                         f"{float(r.get('height_m', 0) or 0):.2f}",
                         f"{float(r.get('threshold_m', 0) or 0):.2f}",
@@ -1083,7 +1036,6 @@ class AlertPanel(QWidget):
                         r.get('frame_index', ''),
                         f"{float(r.get('distance_m', 0) or 0):.1f}",
                         f"{float(r.get('confidence', 0) or 0):.3f}",
-                        r.get('notified', ''),
                         '是' if int(r.get('acknowledged', 0) or 0) else '否',
                         r.get('session_id', ''),
                         r.get('track_uid', ''),

@@ -144,8 +144,9 @@ class DatabaseManager:
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS tracks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    track_uid TEXT UNIQUE NOT NULL,
+                    track_uid TEXT NOT NULL,
                     session_id TEXT NOT NULL DEFAULT '',
+                    detected_at TEXT NOT NULL DEFAULT '',
                     track_id INTEGER NOT NULL,
                     status TEXT NOT NULL DEFAULT 'tentative',
                     first_seen TEXT NOT NULL DEFAULT '',
@@ -159,7 +160,8 @@ class DatabaseManager:
                     mmsi TEXT,
                     image_path TEXT,
                     video_path TEXT,
-                    notes TEXT
+                    notes TEXT,
+                    UNIQUE(track_uid, session_id)
                 )
             ''')
 
@@ -168,6 +170,7 @@ class DatabaseManager:
                 CREATE TABLE IF NOT EXISTS track_observations (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     track_uid TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT '',
                     frame_index INTEGER NOT NULL DEFAULT 0,
                     timestamp TEXT NOT NULL DEFAULT '',
                     x1 INTEGER, y1 INTEGER, x2 INTEGER, y2 INTEGER,
@@ -176,7 +179,7 @@ class DatabaseManager:
                     raw_height REAL NOT NULL DEFAULT 0.0,
                     distance REAL NOT NULL DEFAULT 0.0,
                     is_predicted INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE(track_uid, frame_index)
+                    UNIQUE(track_uid, session_id, frame_index)
                 )
             ''')
 
@@ -193,6 +196,7 @@ class DatabaseManager:
                 CREATE TABLE IF NOT EXISTS metric_samples (
                     id                INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id        TEXT    NOT NULL DEFAULT '',
+                    detected_at       TEXT    NOT NULL DEFAULT '',
                     source_type       TEXT    NOT NULL DEFAULT 'image',
                     source_path       TEXT    NOT NULL DEFAULT '',
                     track_uid         TEXT    NOT NULL DEFAULT '',
@@ -240,6 +244,7 @@ class DatabaseManager:
                 CREATE TABLE IF NOT EXISTS over_height_events (
                     id            INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_time    TEXT    NOT NULL DEFAULT '',
+                    detected_at   TEXT    NOT NULL DEFAULT '',
                     mmsi          TEXT    NOT NULL DEFAULT '',
                     session_id    TEXT    NOT NULL DEFAULT '',
                     track_uid     TEXT    NOT NULL DEFAULT '',
@@ -253,7 +258,6 @@ class DatabaseManager:
                     frame_index   INTEGER NOT NULL DEFAULT 0,
                     distance_m    REAL    NOT NULL DEFAULT 0.0,
                     confidence    REAL    NOT NULL DEFAULT 0.0,
-                    notified      TEXT    NOT NULL DEFAULT '',
                     acknowledged  INTEGER NOT NULL DEFAULT 0,
                     ack_time      TEXT    NOT NULL DEFAULT '',
                     notes         TEXT    NOT NULL DEFAULT ''
@@ -266,6 +270,10 @@ class DatabaseManager:
                            "ON over_height_events(mmsi)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_overheight_level "
                            "ON over_height_events(alert_level)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_overheight_session "
+                           "ON over_height_events(session_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_overheight_ack "
+                           "ON over_height_events(acknowledged)")
 
             # 2. 检查并升级旧数据库结构
             #
@@ -375,8 +383,244 @@ class DatabaseManager:
                            "ADD COLUMN level_threshold_m REAL DEFAULT 0.0")
             changes.append("over_height_events.level_threshold_m")
 
+        # 3.5 over_height_events：删掉废弃的 notified 列，并补 detected_at 列
+        changes.extend(DatabaseManager._migrate_over_height_events(cursor))
+
+        # 3.6 tracks：唯一键改成 (track_uid, session_id)，并补 detected_at 列
+        changes.extend(DatabaseManager._migrate_tracks(cursor))
+
+        # 3.7 track_observations：唯一键加上 session_id
+        changes.extend(DatabaseManager._migrate_track_observations(cursor))
+
+        # 3.8 metric_samples：补 detected_at 列
+        cursor.execute("PRAGMA table_info(metric_samples)")
+        metric_columns = [info[1] for info in cursor.fetchall()]
+        if metric_columns and 'detected_at' not in metric_columns:
+            cursor.execute("ALTER TABLE metric_samples "
+                           "ADD COLUMN detected_at TEXT NOT NULL DEFAULT ''")
+            # 老样本没有"检测时刻"，用样本自身的时间戳兜底
+            cursor.execute("UPDATE metric_samples SET detected_at = timestamp "
+                           "WHERE detected_at = '' AND timestamp <> ''")
+            changes.append("metric_samples.detected_at")
+
         if changes:
             print(f"数据库升级：{'、'.join(changes)}")
+        return changes
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _rebuild_table(cursor, table: str, create_sql: str,
+                       copy: List[Tuple[str, str]],
+                       indexes: Tuple[str, ...] = ()) -> None:
+        """
+        按新表结构重建一张表（用于改唯一键 / 删列 / 加列）
+
+        流程：旧表改名 → 建新表 → 按 copy 搬数据 → 删旧表 → 重建索引。
+        ``copy`` 里的取值表达式在**旧表**上求值，因此可以用别的列做兜底。
+
+        :param cursor: 已打开的游标
+        :param table: 表名
+        :param create_sql: 新表的 CREATE TABLE 语句
+        :param copy: ``(新列名, 取值表达式)`` 列表
+        :param indexes: 重建后要重新创建的索引语句
+        """
+        # 单条索引语句直接传字符串时，Python 会把它当成可迭代的字符串，
+        # 这里统一包成元组，避免逐字符执行。
+        if isinstance(indexes, str):
+            indexes = (indexes,)
+        old = f"{table}_old_rebuild"
+        cursor.execute(f"ALTER TABLE {table} RENAME TO {old}")
+        cursor.execute(create_sql)
+        cols = ', '.join(c for c, _ in copy)
+        exprs = ', '.join(e for _, e in copy)
+        cursor.execute(f"INSERT INTO {table} ({cols}) SELECT {exprs} FROM {old}")
+        cursor.execute(f"DROP TABLE {old}")
+        for stmt in indexes:
+            cursor.execute(stmt)
+
+    @staticmethod
+    def _migrate_over_height_events(cursor) -> List[str]:
+        """重建 over_height_events：删掉 notified 列、补 detected_at 列"""
+        changes: List[str] = []
+        cursor.execute("PRAGMA table_info(over_height_events)")
+        cols = [info[1] for info in cursor.fetchall()]
+        if not cols:
+            return changes
+        has_notified = 'notified' in cols
+        has_detected = 'detected_at' in cols
+        if not has_notified and has_detected:
+            return changes
+
+        target = ('id', 'event_time', 'detected_at', 'mmsi', 'session_id', 'track_uid',
+                  'height_m', 'threshold_m', 'exceed_ratio', 'level_threshold_m',
+                  'alert_level', 'source_type', 'source_path', 'frame_index',
+                  'distance_m', 'confidence', 'acknowledged', 'ack_time', 'notes')
+        copy: List[Tuple[str, str]] = []
+        for col in target:
+            if col == 'detected_at':
+                if has_detected:
+                    copy.append((col, "CASE WHEN detected_at IS NULL OR "
+                                      "detected_at='' THEN event_time "
+                                      "ELSE detected_at END"))
+                else:
+                    # 老数据没有"检测时刻"，用事件时间兜底
+                    copy.append((col, "event_time"))
+                continue
+            if col in cols:
+                copy.append((col, col))
+
+        create_sql = """CREATE TABLE over_height_events (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_time    TEXT    NOT NULL DEFAULT '',
+                    detected_at   TEXT    NOT NULL DEFAULT '',
+                    mmsi          TEXT    NOT NULL DEFAULT '',
+                    session_id    TEXT    NOT NULL DEFAULT '',
+                    track_uid     TEXT    NOT NULL DEFAULT '',
+                    height_m      REAL    NOT NULL DEFAULT 0.0,
+                    threshold_m   REAL    NOT NULL DEFAULT 0.0,
+                    exceed_ratio  REAL    NOT NULL DEFAULT 0.0,
+                    level_threshold_m REAL NOT NULL DEFAULT 0.0,
+                    alert_level   TEXT    NOT NULL DEFAULT '一级',
+                    source_type   TEXT    NOT NULL DEFAULT 'image',
+                    source_path   TEXT    NOT NULL DEFAULT '',
+                    frame_index   INTEGER NOT NULL DEFAULT 0,
+                    distance_m    REAL    NOT NULL DEFAULT 0.0,
+                    confidence    REAL    NOT NULL DEFAULT 0.0,
+                    acknowledged  INTEGER NOT NULL DEFAULT 0,
+                    ack_time      TEXT    NOT NULL DEFAULT '',
+                    notes         TEXT    NOT NULL DEFAULT ''
+                )"""
+        DatabaseManager._rebuild_table(
+            cursor, 'over_height_events', create_sql, copy,
+            ('CREATE INDEX IF NOT EXISTS idx_overheight_ts '
+             'ON over_height_events(event_time)',
+             'CREATE INDEX IF NOT EXISTS idx_overheight_mmsi '
+             'ON over_height_events(mmsi)',
+             'CREATE INDEX IF NOT EXISTS idx_overheight_level '
+             'ON over_height_events(alert_level)',
+             'CREATE INDEX IF NOT EXISTS idx_overheight_session '
+             'ON over_height_events(session_id)',
+             'CREATE INDEX IF NOT EXISTS idx_overheight_ack '
+             'ON over_height_events(acknowledged)'))
+        if has_notified:
+            changes.append('over_height_events.notified(已删除)')
+        changes.append('over_height_events.detected_at')
+        return changes
+
+    @staticmethod
+    def _migrate_tracks(cursor) -> List[str]:
+        """重建 tracks：唯一键改成 (track_uid, session_id)，补 detected_at 列"""
+        changes: List[str] = []
+        cursor.execute("PRAGMA table_info(tracks)")
+        cols = [info[1] for info in cursor.fetchall()]
+        if not cols:
+            return changes
+
+        # 老表是 track_uid 单列 UNIQUE —— 同一个 MMSI 在第二次检测时会覆盖第一次
+        old_single_unique = False
+        cursor.execute("PRAGMA index_list(tracks)")
+        for row in cursor.fetchall():
+            if not row[2]:
+                continue
+            cursor.execute(f"PRAGMA index_info('{row[1]}')")
+            if [r[2] for r in cursor.fetchall()] == ['track_uid']:
+                old_single_unique = True
+        has_detected = 'detected_at' in cols
+        if not old_single_unique and has_detected:
+            return changes
+
+        target = ('id', 'track_uid', 'session_id', 'detected_at', 'track_id', 'status',
+                  'first_seen', 'last_seen', 'frame_count', 'detection_count',
+                  'avg_height', 'avg_raw_height', 'avg_confidence', 'avg_distance',
+                  'mmsi', 'image_path', 'video_path', 'notes')
+        copy: List[Tuple[str, str]] = []
+        for col in target:
+            if col == 'detected_at':
+                if has_detected:
+                    copy.append((col, "COALESCE(NULLIF(detected_at,''), first_seen)"))
+                else:
+                    copy.append((col, "first_seen"))
+                continue
+            if col in cols:
+                copy.append((col, col))
+
+        create_sql = """CREATE TABLE tracks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_uid TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    detected_at TEXT NOT NULL DEFAULT '',
+                    track_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'tentative',
+                    first_seen TEXT NOT NULL DEFAULT '',
+                    last_seen TEXT NOT NULL DEFAULT '',
+                    frame_count INTEGER NOT NULL DEFAULT 0,
+                    detection_count INTEGER NOT NULL DEFAULT 0,
+                    avg_height REAL NOT NULL DEFAULT 0.0,
+                    avg_raw_height REAL NOT NULL DEFAULT 0.0,
+                    avg_confidence REAL NOT NULL DEFAULT 0.0,
+                    avg_distance REAL NOT NULL DEFAULT 0.0,
+                    mmsi TEXT,
+                    image_path TEXT,
+                    video_path TEXT,
+                    notes TEXT,
+                    UNIQUE(track_uid, session_id)
+                )"""
+        DatabaseManager._rebuild_table(
+            cursor, 'tracks', create_sql, copy,
+            ('CREATE INDEX IF NOT EXISTS idx_tracks_session '
+             'ON tracks(session_id)',))
+        if old_single_unique:
+            changes.append('tracks.track_uid(唯一键改为 track_uid+session_id)')
+        changes.append('tracks.detected_at')
+        return changes
+
+    @staticmethod
+    def _migrate_track_observations(cursor) -> List[str]:
+        """重建 track_observations：唯一键改成 (track_uid, session_id, frame_index)"""
+        changes: List[str] = []
+        cursor.execute("PRAGMA table_info(track_observations)")
+        cols = [info[1] for info in cursor.fetchall()]
+        if not cols:
+            return changes
+
+        old_unique = False
+        cursor.execute("PRAGMA index_list(track_observations)")
+        for row in cursor.fetchall():
+            if not row[2]:
+                continue
+            cursor.execute(f"PRAGMA index_info('{row[1]}')")
+            if [r[2] for r in cursor.fetchall()] == ['track_uid', 'frame_index']:
+                old_unique = True
+        if not old_unique and 'session_id' in cols:
+            return changes
+
+        target = ('id', 'track_uid', 'session_id', 'frame_index', 'timestamp',
+                  'x1', 'y1', 'x2', 'y2', 'confidence', 'height', 'raw_height',
+                  'distance', 'is_predicted')
+        copy: List[Tuple[str, str]] = []
+        for col in target:
+            if col in cols:
+                copy.append((col, col))
+
+        create_sql = """CREATE TABLE track_observations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_uid TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    frame_index INTEGER NOT NULL DEFAULT 0,
+                    timestamp TEXT NOT NULL DEFAULT '',
+                    x1 INTEGER, y1 INTEGER, x2 INTEGER, y2 INTEGER,
+                    confidence REAL NOT NULL DEFAULT 0.0,
+                    height REAL NOT NULL DEFAULT 0.0,
+                    raw_height REAL NOT NULL DEFAULT 0.0,
+                    distance REAL NOT NULL DEFAULT 0.0,
+                    is_predicted INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(track_uid, session_id, frame_index)
+                )"""
+        DatabaseManager._rebuild_table(
+            cursor, 'track_observations', create_sql, copy,
+            ('CREATE INDEX IF NOT EXISTS idx_track_obs_uid '
+             'ON track_observations(track_uid)',))
+        changes.append('track_observations(唯一键加上 session_id)')
         return changes
 
     #3.22 12 19新添加
@@ -806,6 +1050,7 @@ class DatabaseManager:
                      status: str = 'tentative',
                      timestamp: Optional[str] = None,
                      first_seen: Optional[str] = None,
+                     detected_at: Optional[str] = None,
                      frame_count: int = 0,
                      detection_count: int = 0,
                      avg_height: float = 0.0,
@@ -819,23 +1064,27 @@ class DatabaseManager:
         """
         新增或更新一条航迹（按 track_uid 去重）
 
-        :param track_uid: 会话内唯一的航迹标识，格式 "<session_id>:<track_id>"
+        :param track_uid: 航迹标识，格式 "<session_id>:<track_id>" 或 "mmsi:<MMSI>"
         :param timestamp: 最近一次出现的时间
         :param first_seen: 首次出现的时间（更新时保留原值）
+        :param detected_at: **本次检测发生**的时刻（写入记录的那一刻，
+            与船舶画面上的时间无关）；同一会话内重复写入时保留首次的值
         :return: tracks 表的自增 id
         """
         ts = timestamp or datetime.now().isoformat(timespec='seconds')
         fs = first_seen or ts
+        det = detected_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT INTO tracks
-                    (track_uid, session_id, track_id, status, first_seen, last_seen,
+                    (track_uid, session_id, detected_at, track_id, status,
+                     first_seen, last_seen,
                      frame_count, detection_count, avg_height, avg_raw_height,
                      avg_confidence, avg_distance, mmsi, image_path, video_path, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(track_uid) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(track_uid, session_id) DO UPDATE SET
                     status = excluded.status,
                     last_seen = excluded.last_seen,
                     frame_count = excluded.frame_count,
@@ -848,13 +1097,13 @@ class DatabaseManager:
                     image_path = COALESCE(excluded.image_path, tracks.image_path),
                     video_path = COALESCE(excluded.video_path, tracks.video_path),
                     notes = COALESCE(excluded.notes, tracks.notes)
-            ''', (track_uid, session_id, track_id, status, fs, ts,
+            ''', (track_uid, session_id, det, track_id, status, fs, ts,
                   frame_count, detection_count, avg_height, avg_raw_height,
                   avg_confidence, avg_distance, mmsi, image_path, video_path, notes))
             conn.commit()
-            if cursor.lastrowid:
-                return int(cursor.lastrowid)
-            cursor.execute("SELECT id FROM tracks WHERE track_uid = ?", (track_uid,))
+            cursor.execute(
+                "SELECT id FROM tracks WHERE track_uid = ? AND session_id = ?",
+                (track_uid, session_id))
             row = cursor.fetchone()
             return int(row['id']) if row else 0
 
@@ -867,9 +1116,10 @@ class DatabaseManager:
                                  height: float = 0.0,
                                  raw_height: float = 0.0,
                                  distance: float = 0.0,
-                                 is_predicted: bool = False) -> int:
+                                 is_predicted: bool = False,
+                                 session_id: str = '') -> int:
         """
-        写入一条航迹观测（同一航迹同一帧只保留一条，重复写入则更新）
+        写入一条航迹观测（同一航迹、同一会话、同一帧只保留一条，重复写入则更新）
 
         :param bbox: (x1, y1, x2, y2)
         :return: track_observations 表的自增 id
@@ -879,10 +1129,11 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT INTO track_observations
-                    (track_uid, frame_index, timestamp, x1, y1, x2, y2,
+                    (track_uid, session_id, frame_index, timestamp,
+                     x1, y1, x2, y2,
                      confidence, height, raw_height, distance, is_predicted)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(track_uid, frame_index) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(track_uid, session_id, frame_index) DO UPDATE SET
                     timestamp = excluded.timestamp,
                     x1 = excluded.x1, y1 = excluded.y1,
                     x2 = excluded.x2, y2 = excluded.y2,
@@ -891,23 +1142,36 @@ class DatabaseManager:
                     raw_height = excluded.raw_height,
                     distance = excluded.distance,
                     is_predicted = excluded.is_predicted
-            ''', (track_uid, int(frame_index), timestamp, x1, y1, x2, y2,
+            ''', (track_uid, str(session_id or ''), int(frame_index), timestamp,
+                  x1, y1, x2, y2,
                   float(confidence), float(height), float(raw_height),
                   float(distance), 1 if is_predicted else 0))
             conn.commit()
-            if cursor.lastrowid:
-                return int(cursor.lastrowid)
             cursor.execute(
-                "SELECT id FROM track_observations WHERE track_uid = ? AND frame_index = ?",
-                (track_uid, int(frame_index)))
+                "SELECT id FROM track_observations "
+                "WHERE track_uid = ? AND session_id = ? AND frame_index = ?",
+                (track_uid, str(session_id or ''), int(frame_index)))
             row = cursor.fetchone()
             return int(row['id']) if row else 0
 
-    def get_track(self, track_uid: str) -> Optional[Dict]:
-        """按 track_uid 取单条航迹"""
+    def get_track(self, track_uid: str,
+                  session_id: Optional[str] = None) -> Optional[Dict]:
+        """
+        按 track_uid 取单条航迹
+
+        同一个 track_uid（尤其是 ``mmsi:<MMSI>``）在不同会话下会有多行，
+        这里默认取**最近写入**的一行；给了 session_id 则精确匹配该会话。
+        """
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM tracks WHERE track_uid = ?", (track_uid,))
+            if session_id is not None:
+                cursor.execute(
+                    "SELECT * FROM tracks WHERE track_uid = ? AND session_id = ? "
+                    "ORDER BY id DESC LIMIT 1", (track_uid, session_id))
+            else:
+                cursor.execute(
+                    "SELECT * FROM tracks WHERE track_uid = ? "
+                    "ORDER BY id DESC LIMIT 1", (track_uid,))
             row = cursor.fetchone()
             return dict(row) if row else None
 
@@ -977,7 +1241,7 @@ class DatabaseManager:
     # 写入时只允许使用这里出现过的列：调用方传入的未知键会被直接忽略，
     # 既避免 SQL 注入，也避免"表里有列但不在白名单里"的混乱。
     _METRIC_COLUMNS = (
-        'session_id', 'source_type', 'source_path', 'track_uid', 'track_id',
+        'session_id', 'detected_at', 'source_type', 'source_path', 'track_uid', 'track_id',
         'timestamp', 'frame_index',
         'raw_height', 'corrected_height', 'reference_height',
         'raw_reference_height',
@@ -993,6 +1257,7 @@ class DatabaseManager:
     # NOT NULL 且有默认值的列：缺失时用这些安全默认值
     _METRIC_DEFAULTS = {
         'session_id': '',
+        'detected_at': '',
         'source_type': 'image',
         'source_path': '',
         'track_uid': '',
@@ -1294,10 +1559,10 @@ class DatabaseManager:
 
     #: over_height_events 的可写列（白名单，防止调用方塞进未知列）
     _OVER_HEIGHT_COLUMNS: Tuple[str, ...] = (
-        'event_time', 'mmsi', 'session_id', 'track_uid',
+        'event_time', 'detected_at', 'mmsi', 'session_id', 'track_uid',
         'height_m', 'threshold_m', 'exceed_ratio', 'level_threshold_m',
         'alert_level', 'source_type', 'source_path', 'frame_index', 'distance_m',
-        'confidence', 'notified', 'acknowledged', 'ack_time', 'notes',
+        'confidence', 'acknowledged', 'ack_time', 'notes',
     )
 
     def insert_over_height_event(self, event: Dict[str, Any]) -> int:
@@ -1309,7 +1574,11 @@ class DatabaseManager:
         """
         try:
             cols = self._OVER_HEIGHT_COLUMNS
-            values = [event.get(c) for c in cols]
+            row = dict(event)
+            # detected_at = 写入记录的那一刻（不是船舶画面上的时间）
+            if not row.get('detected_at'):
+                row['detected_at'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            values = [row.get(c) for c in cols]
             with self._get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
@@ -1325,6 +1594,7 @@ class DatabaseManager:
                                  mmsi: Optional[str] = None,
                                  alert_level: Optional[str] = None,
                                  session_id: Optional[str] = None,
+                                 source_type: Optional[str] = None,
                                  since: Optional[str] = None,
                                  acknowledged: Optional[int] = None,
                                  limit: Optional[int] = 500) -> List[Dict[str, Any]]:
@@ -1334,6 +1604,7 @@ class DatabaseManager:
         :param mmsi: 只查某个 MMSI（支持前缀匹配）；None 表示不过滤
         :param alert_level: 只查某个等级；None 表示不过滤
         :param session_id: 只查某个会话；None 表示不过滤
+        :param source_type: 只查某个来源（image / video）；None 表示不过滤
         :param since: 时间下界（event_time >= since）；None 表示不过滤
         :param acknowledged: 是否已复位；None 表示不过滤
         :param limit: 返回条数上限；None 表示不限制
@@ -1351,6 +1622,9 @@ class DatabaseManager:
         if session_id is not None and str(session_id).strip():
             query += " AND session_id = ?"
             params.append(str(session_id).strip())
+        if source_type is not None and str(source_type).strip():
+            query += " AND source_type = ?"
+            params.append(str(source_type).strip())
         if since is not None and str(since).strip():
             query += " AND event_time >= ?"
             params.append(str(since).strip())
@@ -1372,6 +1646,7 @@ class DatabaseManager:
                                  mmsi: Optional[str] = None,
                                  alert_level: Optional[str] = None,
                                  session_id: Optional[str] = None,
+                                 source_type: Optional[str] = None,
                                  since: Optional[str] = None,
                                  acknowledged: Optional[int] = None) -> int:
         """
@@ -1391,6 +1666,9 @@ class DatabaseManager:
         if session_id is not None and str(session_id).strip():
             query += " AND session_id = ?"
             params.append(str(session_id).strip())
+        if source_type is not None and str(source_type).strip():
+            query += " AND source_type = ?"
+            params.append(str(source_type).strip())
         if since is not None and str(since).strip():
             query += " AND event_time >= ?"
             params.append(str(since).strip())
@@ -1409,6 +1687,7 @@ class DatabaseManager:
                                        mmsi: Optional[str] = None,
                                        alert_level: Optional[str] = None,
                                        session_id: Optional[str] = None,
+                                       source_type: Optional[str] = None,
                                        since: Optional[str] = None,
                                        only_unacknowledged: bool = True) -> int:
         """
@@ -1419,6 +1698,7 @@ class DatabaseManager:
         :param mmsi: 批量复位时的 MMSI 筛选（前缀匹配）
         :param alert_level: 批量复位时的等级筛选
         :param session_id: 批量复位时的会话筛选
+        :param source_type: 批量复位时的来源筛选（image / video）
         :param since: 批量复位时的时间下界（event_time >= since）
         :param only_unacknowledged: 批量复位时只处理尚未复位的事件
         :return: 受影响的事件数
@@ -1450,6 +1730,9 @@ class DatabaseManager:
                     if session_id is not None and str(session_id).strip():
                         query += " AND session_id = ?"
                         params.append(str(session_id).strip())
+                    if source_type is not None and str(source_type).strip():
+                        query += " AND source_type = ?"
+                        params.append(str(source_type).strip())
                     if since is not None and str(since).strip():
                         query += " AND event_time >= ?"
                         params.append(str(since).strip())
@@ -1466,6 +1749,7 @@ class DatabaseManager:
                                  mmsi: Optional[str] = None,
                                  alert_level: Optional[str] = None,
                                  session_id: Optional[str] = None,
+                                 source_type: Optional[str] = None,
                                  since: Optional[str] = None) -> int:
         """
         删除超高事件记录
@@ -1490,6 +1774,9 @@ class DatabaseManager:
                 if session_id is not None and str(session_id).strip():
                     query += " AND session_id = ?"
                     params.append(str(session_id).strip())
+                if source_type is not None and str(source_type).strip():
+                    query += " AND source_type = ?"
+                    params.append(str(source_type).strip())
                 if since is not None and str(since).strip():
                     query += " AND event_time >= ?"
                     params.append(str(since).strip())

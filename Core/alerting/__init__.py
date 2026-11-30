@@ -2,7 +2,7 @@
 """
 桥梁超高预警模块
 
-    config.py     配置（净空 / 绝对高度等级 / 联系人）+ JSON 持久化
+    config.py     配置（净空 / 绝对高度等级）+ JSON 持久化
     evaluator.py  判定与事件生成
 """
 from .config import (
@@ -11,7 +11,6 @@ from .config import (
     LEVEL_COLORS_BGR,
     LEVEL_COLOR_PALETTE,
     LEVEL_ORDER,
-    AlertContact,
     BridgeAlertConfig,
     default_level_thresholds,
     level_color_bgr,
@@ -26,7 +25,6 @@ from .evaluator import (
 )
 
 __all__ = [
-    'AlertContact',
     'BridgeAlertConfig',
     'OverHeightEvent',
     'DEFAULT_CLEARANCE_M',
