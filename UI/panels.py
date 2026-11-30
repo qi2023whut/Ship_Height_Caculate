@@ -182,9 +182,6 @@ class ErrorCorrectionPanel(QWidget):
                     raw_height = ship.raw_height if hasattr(ship, 'raw_height') and ship.raw_height > 0 else ship.height
                     corrected_height = ship.height
 
-                # 改正后高度的颜色
-                height_color = T['success'] if corrected_height > 0 else T['danger']
-
                 # ── 基线取**检测框**高度 ──
                 #
                 # 检测链路现在把"改正前"定义为**检测框直接测得**的高度，
@@ -192,13 +189,11 @@ class ErrorCorrectionPanel(QWidget):
                 # 去反推（反推法在射线模型下并不严格等价，会与总改正量对不上）。
                 if ship.error_analysis:
                     _mpp = float(ship.error_analysis.get('meters_per_pixel', 0.0) or 0.0)
-                    _e1px = float(ship.error_analysis.get('e1_edge_px', 0.0) or 0.0)
                     # 边缘精化带来的**真实米制变化**（精化后高度 − 检测框高度）
                     edge_equiv_m = float(
                         ship.error_analysis.get('e1_edge_equivalent_m', 0.0) or 0.0)
                 else:
                     _mpp = 0.0
-                    _e1px = 0.0
                     edge_equiv_m = 0.0
                 bbox_height_val = max(raw_height, 0.0)
 
@@ -214,7 +209,6 @@ class ErrorCorrectionPanel(QWidget):
                 if ship.error_analysis:
                     # 使用error_analysis中的correction_amount作为总改正量
                     correction_amount = ship.error_analysis.get('correction_amount', 0)
-                    correction_ratio = ship.error_analysis.get('correction_ratio', 0)
 
                     # 误差类型详情 - 核心误差数据
                     systematic = ship.error_analysis.get('systematic_errors', {})
@@ -222,12 +216,10 @@ class ErrorCorrectionPanel(QWidget):
                     env_errors = ship.error_analysis.get('environmental_errors', {})
 
                     # 重新计算各分项误差（基于原始高度计算，确保加起来等于总改正量）
-                    raw_height_val = ship.error_analysis.get('raw_height', ship.raw_height) if ship.error_analysis else ship.raw_height
                     corrected_height_val = ship.error_analysis.get('corrected_height', ship.height)
 
                     # 基线 bbox_height_val 已在表头处算好（检测框高度）
                     m_per_px = _mpp
-                    e1_px_val = _e1px
                     total_correction = (corrected_height_val - bbox_height_val
                                         if bbox_height_val > 0 else correction_amount)
 

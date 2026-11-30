@@ -736,12 +736,3 @@ class SettingsPanel(QWidget):
         from Core.utils.app_paths import get_storage_root
         _open_in_explorer(get_storage_root())
 
-    # ==================================================================
-    def attach(self, window) -> None:
-        """绑定主窗口（延迟绑定，因为设置页是主窗口的一部分）"""
-        self.window = window
-        if getattr(window, 'db_manager', None) is not None:
-            self.db_manager = window.db_manager
-        if getattr(window, 'detector', None) is not None:
-            self.detector = window.detector
-        self.refresh_info()

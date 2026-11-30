@@ -133,11 +133,3 @@ class ScaleSlider(QWidget):
         self.slider.blockSignals(False)
         self.value_label.setText(f'{v}%')
 
-    def set_scale(self, scale: float) -> None:
-        """按缩放系数（0.5 ~ 1.5）设置"""
-        self.setValue(int(round(float(scale) * 100)))
-
-    def set_label_text(self, text: str) -> None:
-        """改标题（设置页写「界面缩放:」）"""
-        self.title_label.setText(text)
-        self.title_label.setMinimumWidth(self.title_label.sizeHint().width())

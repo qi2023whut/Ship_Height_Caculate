@@ -60,7 +60,6 @@ class AisOpsMixin:
             QApplication.processEvents()
             self._ais_reader = AISDataReader(path)
             self._ais_reader.load_data()
-            n = len(self._ais_reader.mmsi_index)
             self.ais_load_status.setText("✅ AIS 数据加载成功")
             set_role(self.ais_load_status, "success")
             self._remember_ais_csv(path)
@@ -418,7 +417,7 @@ class AisOpsMixin:
                         if ocr_timestamp:
                             target_time_ms = parse_timestamp_ms(ocr_timestamp)
                             if target_time_ms is not None:
-                                ais_dist, ais_msg = self._ais_reader.get_interpolated_distance_at_time(
+                                ais_dist, _ais_msg = self._ais_reader.get_interpolated_distance_at_time(
                                     self._target_mmsi, target_time_ms, max_time_diff_ms=300000
                                 )
                                 if ais_dist is not None:

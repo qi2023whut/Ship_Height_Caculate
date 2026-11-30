@@ -121,8 +121,10 @@ class ResultOpsMixin:
             status_label.setText("需手动输入")
             set_role(status_label, "danger")
 
+        # 提示语把"要做什么"放在最前面：状态胶囊是 ElidedLabel，
+        # 放不下时从**尾部**截断，"手动"若写在句末就永远看不到。
         self.status_label.setText(
-            f"⚠ OCR 未识别到 {'、'.join(missing)}，请在②手动参数中补齐后点『应用手动修正参数』"
+            f"⚠ 缺参数需手动补齐：{'、'.join(missing)}（在②手动参数区填写）"
         )
         set_role(self.status_label, "warning")
 
@@ -543,10 +545,11 @@ class ResultOpsMixin:
 
         # 分割精化信息（步骤 F1）
         #
-        # Δh 放一行，上下边缘/精化高度/方法这些细节另起一行，
-        # 否则那一格会把整张卡片撑宽（原来要左右滑动才看得全）。
+        # 拆成三个独立字段（Δh / 精化高度 / 上下边缘），
+        # 不再拼成一长串 —— 长串会把卡片撑宽。
         seg_text_short = "--"
-        seg_detail = ""
+        seg_px_text = "--"
+        seg_edges_text = "--"
         seg_info = getattr(ship, 'segmentation_info', None) or {}
         if seg_info.get('valid'):
             seg_text_short = f"{seg_info.get('delta_h_edge', 0.0):+.2f} px"
@@ -554,18 +557,12 @@ class ResultOpsMixin:
             y_top = seg_info.get('y_top')
             y_bottom = seg_info.get('y_bottom')
             seg_px = seg_info.get('pixel_height')
-            parts = []
-            if y_top is not None:
-                parts.append(f"上边缘 {int(y_top)}")
-            if y_bottom is not None:
-                parts.append(f"下边缘 {int(y_bottom)}")
+            if not seg_px and y_top is not None and y_bottom is not None:
+                seg_px = int(y_bottom) - int(y_top)
             if seg_px:
-                parts.append(f"精化高度 {int(seg_px)} px")
-            elif y_top is not None and y_bottom is not None:
-                parts.append(f"精化高度 {int(y_bottom) - int(y_top)} px")
-            # 交付需求"移除模型名称等无关信息"：分割方法名（模型名）
-            # 对操作员没有意义，不再拼进这一行。
-            seg_detail = " · ".join(parts)
+                seg_px_text = f"{int(seg_px)} px"
+            if y_top is not None and y_bottom is not None:
+                seg_edges_text = f"{int(y_top)} / {int(y_bottom)}"
 
         # 水线检测方法（视频走光流法，图片走密度塌陷法）
         #
@@ -588,19 +585,43 @@ class ResultOpsMixin:
         fs_caption_html = font_px('font_caption')
 
         # 表格样式：
-        # · 6 列 = 3 组「标签 + 值」，每行放三个数值（交付需求）；
-        # · 不再 white-space: nowrap —— 长文本改成换行显示，
-        #   卡片宽一点窄一点都不会横向溢出（原来要左右滑动才看得全）；
+        # · **一个字段一格**，标签和值写在同一格里 —— 4 列 × 3 行，每行四个字段；
+        # · **整张表里一个 colspan 都没有** ——
+        #   Qt 的表格布局遇到跨列单元格时，会把"跨列单元格放不下的宽度缺口"
+        #   全压到跨列起始的那一列上，那一列于是被挤到最窄，
+        #   中文变成竖排（一个值一个字一行）。
+        #   实测（tools/_probe_card.py）：带 colspan 时第 2 列恒为 2 行，
+        #   去掉 colspan 后每格都是 1 行。
+        # · 标签不换行（nowrap）、值可以换行 —— 面板再窄也不会横向溢出；
         # · border-spacing 设成 0，改用单元格内边距控制间距，
-        #   不再出现"两项之间空一大片"的空隙；
-        # · 标签列不换行、值列可换行，扫描起来更快。
-        cell = (f"padding: 3px 14px 3px 0; vertical-align: top; "
+        #   不再出现"两项之间空一大片"的空隙。
+        cell = (f"padding: 3px 10px 3px 0; vertical-align: top; "
                 f"font-size: {fs_caption_html}px;")
-        label_cell = (f"padding: 3px 8px 3px 0; vertical-align: top; "
-                      f"font-size: {fs_caption_html}px; color: {T['text3']}; "
-                      f"white-space: nowrap;")
-        value_cell = (f"padding: 3px 14px 3px 0; vertical-align: top; "
-                      f"font-size: {fs_caption_html}px; color: {T['text']};")
+        label_span = f"color: {T['text3']}; white-space: nowrap;"
+        value_span = f"color: {T['text']};"
+
+        def _field(label, value_html):
+            """一个「标签 + 值」字段单元格"""
+            return (f"<td style='{cell}'><span style='{label_span}'>{label}</span> "
+                    f"<span style='{value_span}'>{value_html}</span></td>")
+
+        # 每行四个字段，三行放完主要数值
+        grid_rows = [
+            [("像素高度", f"{pixel_height} px"),
+             ("原始高度", raw_height_text),
+             ("测量高度", height_text),
+             ("距离", distance_text)],
+            [("MMSI" if mmsi else "航迹",
+              f"<span style='color: {track_color}; font-weight: 600;'>"
+              f"{track_value}</span>"),
+             ("平滑高度", smooth_text),
+             ("改正量", correction_text),
+             ("水线方法", wl_method_text)],
+            [("水线置信度", wl_conf_text),
+             ("分割Δh", seg_text_short),
+             ("精化高度", seg_px_text),
+             ("上下边缘", seg_edges_text)],
+        ]
 
         # 手动检测框里检出的船用另一种颜色区分，避免和自动检测混在一起
         card_accent = T['warning'] if from_roi else T['accent']
@@ -631,60 +652,24 @@ class ResultOpsMixin:
             <table style='width: 100%; border-collapse: collapse;
                           border-spacing: 0; font-size: {fs_caption_html}px;
                           color: {T['text']}; margin-top: 8px;' cellpadding='0'>
-                <tr>
-                    <td style='{label_cell}'>像素高度</td>
-                    <td style='{value_cell}'>{pixel_height} px</td>
-                    <td style='{label_cell}'>原始高度</td>
-                    <td style='{value_cell}'>{raw_height_text}</td>
-                    <td style='{label_cell}'>测量高度</td>
-                    <td style='{value_cell}'>{height_text}</td>
-                </tr>
-                <tr>
-                    <td style='{label_cell}'>距离</td>
-                    <td style='{value_cell}'>{distance_text}</td>
-                    <td style='{label_cell}'>{'MMSI' if mmsi else '航迹'}</td>
-                    <td style='{value_cell}'><span style='color: {track_color};
-                            font-weight: 600;'>{track_value}</span></td>
-                    <td style='{label_cell}'>平滑高度</td>
-                    <td style='{value_cell}'>{smooth_text}</td>
-                </tr>
-                <tr>
-                    <td style='{label_cell}'>检测框</td>
-                    <td style='{value_cell}' colspan='5'>({x1}, {y1}) → ({x2}, {y2})</td>
-                </tr>
-                <tr>
-                    <td style='{label_cell}'>改正量</td>
-                    <td style='{value_cell}' colspan='3'>{correction_text}</td>
-                    <td style='{label_cell}'>分割精化 Δh</td>
-                    <td style='{value_cell}'>{seg_text_short}</td>
-                </tr>
-                <tr>
-                    <td style='{label_cell}'>水线方法</td>
-                    <td style='{value_cell}' colspan='3'>{wl_method_text}</td>
-                    <td style='{label_cell}'>水线置信度</td>
-                    <td style='{value_cell}'>{wl_conf_text}</td>
-                </tr>
 """
 
-        if seg_detail:
-            html += f"""
-                <tr>
-                    <td style='{cell}' colspan='6'>{seg_detail}</td>
-                </tr>
-"""
+        for _row in grid_rows:
+            html += "<tr>" + "".join(_field(_lab, _val) for _lab, _val in _row) + "</tr>"
+
+        html += "</table>"
+
+        # 检测框坐标：整行文字（四个坐标值放一格会挤成竖排）
+        html += (f"<div style='{cell} padding-top: 6px;'>"
+                 f"检测框 ({x1}, {y1}) → ({x2}, {y2})</div>")
 
         if from_roi:
             # 手动框内的船不落正式测量记录，标注出来免得和正式结果混淆
-            html += f"""
-                <tr>
-                    <td style='{label_cell}'>来源</td>
-                    <td style='{value_cell}' colspan='5'>
-                        <span style='color: {T['warning']};'>手动检测框内检测（补充检测，不计入正式测量记录）</span>
-                    </td>
-                </tr>
-"""
+            html += (f"<div style='{cell}'><span style='color: {T['warning']};'>"
+                     f"来源 手动检测框内检测（补充检测，不计入正式测量记录）"
+                     f"</span></div>")
 
-        html += "</table></div>"
+        html += "</div>"
 
         return html
 
@@ -958,7 +943,7 @@ class ResultOpsMixin:
         界面直接列出目录里的权重供选择（``best.pt`` 排在最前）。
 
         :param select_path: 需要选中的权重路径（可选）
-        :return: 下拉框里的模型条目数（不含"默认模型"）
+        :return: 下拉框里的模型条目数
         """
         if not hasattr(self, "model_combo"):
             return 0
@@ -971,8 +956,8 @@ class ResultOpsMixin:
                 current_name = self.model_combo.itemText(i)
                 break
 
-        # 清空除"默认模型"以外的条目
-        while self.model_combo.count() > 1:
+        # 清空全部条目（下拉里只有 models/ 里真实存在的权重）
+        while self.model_combo.count() > 0:
             self.model_combo.removeItem(self.model_combo.count() - 1)
 
         models = list_model_files()
@@ -986,16 +971,16 @@ class ResultOpsMixin:
         target_index = -1
         for i in range(self.model_combo.count()):
             data = self.model_combo.itemData(i)
-            if data == "default":
-                continue
-            if (select_path and data == select_path) or                (current_name and self.model_combo.itemText(i) == current_name):
+            if (select_path and data == select_path) or \
+                    (current_name and self.model_combo.itemText(i) == current_name):
                 target_index = i
                 break
         if target_index >= 0:
             self.model_combo.setCurrentIndex(target_index)
-        elif models and current == "default":
-            # 默认模型本身也是 models/ 里的某个权重时保持"默认模型"语义
-            pass
+        elif self.model_combo.count() > 0:
+            # 没有可恢复的旧选择 → 选中列表里的第一个权重
+            # （用户可以自己改；不选时也按这个权重跑）
+            self.model_combo.setCurrentIndex(0)
 
         return len(models)
 
@@ -1026,19 +1011,25 @@ class ResultOpsMixin:
     def _on_model_changed(self, index):
         """模型切换处理"""
         model_data = self.model_combo.itemData(index)
-        if model_data == "default":
-            # 使用默认模型
-            self.current_model_path = None
-            self.detector.load_model(None)  # 恢复默认模型
-            self.status_label.setText("已切换到默认模型")
-            set_role(self.status_label, "success")
-        else:
-            # 使用自定义模型
-            self.current_model_path = model_data
-            self.detector.load_model(model_data)  # 加载自定义模型
-            model_name = self.model_combo.currentText()
-            self.status_label.setText(f"已加载: {model_name}")
-            set_role(self.status_label, "accent")
+        if not model_data:
+            # 下拉里一个权重都没有：保持现状，由检测器用兜底权重
+            return
+        self.current_model_path = model_data
+        self.detector.load_model(model_data)
+        model_name = self.model_combo.currentText()
+        self.status_label.setText(f"已加载: {model_name}")
+        set_role(self.status_label, "accent")
+
+    def _set_freq_hint(self, text: str) -> None:
+        """更新检测频率的提示文字
+
+        第二十轮起频率下拉挪到了媒体按钮行，那一行放不下说明标签了，
+        提示改为挂在下拉框的 tooltip 上（悬停即可看到）。
+        """
+        combo = getattr(self, 'freq_combo', None)
+        if combo is None:
+            return
+        combo.setToolTip(f'检测频率：{text}（每秒检测几次）')
 
     def _on_freq_changed(self, index):
         """检测频率切换处理（Hz：每秒检测N次）"""

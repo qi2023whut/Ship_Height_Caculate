@@ -471,7 +471,7 @@ class VideoProcessThread(QThread):
             if self._base_timestamp_ms is not None:
                 abs_time_ms = self._base_timestamp_ms + current_msec
                 try:
-                    d_val, msg = self.ais_reader.get_interpolated_distance_at_time(
+                    d_val, _msg = self.ais_reader.get_interpolated_distance_at_time(
                         self.target_mmsi, abs_time_ms, max_time_diff_ms=300000
                     )
                     if d_val is not None:

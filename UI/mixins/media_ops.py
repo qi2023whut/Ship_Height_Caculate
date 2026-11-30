@@ -22,8 +22,7 @@ class MediaOpsMixin:
 
             # 禁用检测频率选项（图片检测不需要）
             self.freq_combo.setEnabled(False)
-            self.freq_hint.setText("(仅视频)")
-            set_role(self.freq_hint, "caption")
+            self._set_freq_hint("仅视频")
 
             file_path, _ = QFileDialog.getOpenFileName(
                 self, "选择图片", "", "Image Files (*.bmp *.jpg *.png *.jpeg)"
@@ -411,8 +410,7 @@ class MediaOpsMixin:
         if ext in ('.bmp', '.jpg', '.jpeg', '.png'):
             # 图片文件 - 禁用检测频率选项
             self.freq_combo.setEnabled(False)
-            self.freq_hint.setText("(仅视频)")
-            set_role(self.freq_hint, "caption")
+            self._set_freq_hint("仅视频")
 
             # 扫描同文件夹下的所有图片（先设置好，再检测）
             folder = os.path.dirname(file_path)
@@ -437,8 +435,7 @@ class MediaOpsMixin:
         elif ext in ('.mp4', '.avi', '.mov', '.mkv'):
             # 视频文件 - 启用检测频率选项
             self.freq_combo.setEnabled(True)
-            self.freq_hint.setText("(视频检测间隔)")
-            set_role(self.freq_hint, "secondary")
+            self._set_freq_hint("视频检测间隔")
             self.camera_params["参数状态"].setText("--")
             # 禁用图片导航按钮（视频模式下不允许切换图片）
             self.prev_img_btn.setEnabled(False)
@@ -499,8 +496,7 @@ class MediaOpsMixin:
 
         # 启用检测频率选项（视频检测需要）
         self.freq_combo.setEnabled(True)
-        self.freq_hint.setText("(视频检测间隔)")
-        set_role(self.freq_hint, "secondary")
+        self._set_freq_hint("视频检测间隔")
 
         # 切换数据源 → 必须重置跟踪：
         # 否则上一段视频的航迹（编号、平滑高度）会被这一段继承
@@ -608,6 +604,17 @@ class MediaOpsMixin:
             params = self._cached_video_params
             self._extracted_params = params
 
+        # 姿态角点：把"检出了多少个角点"写进参考图画中画的标题。
+        #
+        # 以前只有图片模式会刷新这个标题，视频里一直看不到角点数 ——
+        # 用户以为视频链路没做角点检测（实际上检测框上的角点一直在画，
+        # 只是没人告诉他数量）。这里用检测器缓存的最近一次匹配结果，
+        # 不重跑 ORB 匹配，帧率不受影响。
+        try:
+            self._update_reference_panel(None, params, use_cached=True)
+        except Exception as exc:
+            print(f"[姿态] 刷新角点数失败: {exc}")
+
         # 更新UI - 显示带标注的视频帧
         self.show_frame(frame)
 
@@ -687,7 +694,8 @@ class MediaOpsMixin:
                 boxes.append((x1, y1, x2, y2))
         return boxes
 
-    def _annotate_reference(self, ref, title='参考图', current_image=None):
+    def _annotate_reference(self, ref, title='参考图', current_image=None,
+                            info=None):
         """
         在参考图上标出参与姿态改正匹配的特征点
 
@@ -698,6 +706,8 @@ class MediaOpsMixin:
         :param current_image: 待测图。给了就用它来匹配（"载入参考图"时
             检测器还没跑过，``last_current_frame`` 是空的，不传就没有角点）；
             没给则退回检测器缓存的最近一帧。
+        :param info: 已经取好的匹配结果。给了就直接用，不再重跑一次 ORB
+            匹配（视频链路每帧都要用，重跑会把帧率拖垮）。
         """
         try:
             from Core.measurement.drawing import draw_match_points
@@ -706,23 +716,24 @@ class MediaOpsMixin:
         detector = getattr(self, 'detector', None)
         if detector is None:
             return ref
-        cur = current_image if current_image is not None else \
-            getattr(self, '_current_measure_image', None)
-        boxes = self._current_ship_boxes()
-        if not boxes and cur is not None:
-            # 还没有跑过检测 → 现场在待测图上检一次船，
-            # 角点检测范围照样限定在检测框附近（不然会吃到 OSD 文字）
+        if info is None:
+            cur = current_image if current_image is not None else \
+                getattr(self, '_current_measure_image', None)
+            boxes = self._current_ship_boxes()
+            if not boxes and cur is not None:
+                # 还没有跑过检测 → 现场在待测图上检一次船，
+                # 角点检测范围照样限定在检测框附近（不然会吃到 OSD 文字）
+                try:
+                    boxes = detector._detect_ship_boxes_in_image(cur)
+                except Exception as exc:
+                    print(f"[姿态] 待测图船体检测失败: {exc}")
+                    boxes = []
             try:
-                boxes = detector._detect_ship_boxes_in_image(cur)
+                info = detector.get_attitude_match_points(
+                    cur, roi_boxes=boxes) or {}
             except Exception as exc:
-                print(f"[姿态] 待测图船体检测失败: {exc}")
-                boxes = []
-        try:
-            info = detector.get_attitude_match_points(
-                cur, roi_boxes=boxes) or {}
-        except Exception as exc:
-            print(f"[姿态] 取匹配点失败: {exc}")
-            info = {}
+                print(f"[姿态] 取匹配点失败: {exc}")
+                info = {}
         num = int(info.get('num_matches') or 0)
         pts = info.get('reference_points') or []
         if not pts:
@@ -891,8 +902,7 @@ class MediaOpsMixin:
 
         # 禁用检测频率选项
         self.freq_combo.setEnabled(False)
-        self.freq_hint.setText("(仅视频)")
-        set_role(self.freq_hint, "caption")
+        self._set_freq_hint("仅视频")
 
         # 先标记线程停止
         if self.video_thread:
@@ -984,6 +994,9 @@ class MediaOpsMixin:
         """显示画面到UI"""
         if frame is None:
             return
+
+        # 记下当前画面（全屏/还原时按新尺寸重新渲染，见 ViewOpsMixin）
+        self._last_display_frame = frame
 
         try:
             # 转换颜色空间
@@ -1243,7 +1256,7 @@ class MediaOpsMixin:
         # 参考图对应的距离：优先用当前测距距离（0 表示还没测距）
         dist = float(getattr(self, 'distance_m', 0) or 0)
         try:
-            status = detector.set_attitude_reference_image(img, distance=dist or None)
+            detector.set_attitude_reference_image(img, distance=dist or None)
         except Exception as exc:
             self.status_label.setText(f"❌ 参考图不可用：{exc}")
             # 检测器里原来的参考图没被动过，界面也保持原样，
@@ -1323,7 +1336,8 @@ class MediaOpsMixin:
         except Exception as e:
             print(f"显示参考图错误: {e}")
 
-    def _update_reference_panel(self, img_draw=None, params=None) -> None:
+    def _update_reference_panel(self, img_draw=None, params=None,
+                                use_cached: bool = False) -> None:
         """
         刷新参考图画中画，并在两张图上标出匹配上的特征点
 
@@ -1332,19 +1346,36 @@ class MediaOpsMixin:
 
         角点检测**只在检测框附近**进行（见 :meth:`_current_ship_boxes`），
         画面上的 OSD 文字不会被当成角点。
+
+        :param use_cached: True 时直接用检测器缓存的"最近一次匹配点"，
+            不重跑 ORB 匹配 —— 视频链路每帧都要用，重跑会把帧率拖垮。
         """
         detector = getattr(self, 'detector', None)
+        # 视频链路的参考图是"自动缓存的远景帧"（_auto_reference_image），
+        # 不是用户手动指定的那张（_reference_image）——
+        # 只认后者的话，视频里整块面板都不会刷新，角点数更是不显示。
+        # 注意：参考图是 numpy 数组，不能用 `or` 判空（会触发
+        # "truth value of an array is ambiguous"），必须显式比 None。
         ref_img = getattr(self, '_reference_image', None)
+        if ref_img is None:
+            ref_img = getattr(self, '_auto_reference_image', None)
         if detector is None or ref_img is None:
             return
 
-        try:
-            info = detector.get_attitude_match_points(
-                getattr(self, '_current_measure_image', None),
-                roi_boxes=self._current_ship_boxes()) or {}
-        except Exception as exc:
-            print(f"[姿态] 取匹配点失败: {exc}")
-            info = {}
+        if use_cached:
+            try:
+                info = detector.get_last_attitude_match_points() or {}
+            except Exception as exc:
+                print(f"[姿态] 取匹配点失败: {exc}")
+                info = {}
+        else:
+            try:
+                info = detector.get_attitude_match_points(
+                    getattr(self, '_current_measure_image', None),
+                    roi_boxes=self._current_ship_boxes()) or {}
+            except Exception as exc:
+                print(f"[姿态] 取匹配点失败: {exc}")
+                info = {}
 
         num = int(info.get('num_matches') or 0)
         cur_pts = info.get('current_points') or []
@@ -1354,6 +1385,12 @@ class MediaOpsMixin:
         except Exception:
             return
 
+        # 视频链路：角点数没变就不重画画中画
+        # （每帧重画一遍整幅参考图会把帧率拖垮）
+        if use_cached and num == getattr(self, '_last_pip_corner_count', None):
+            return
+        self._last_pip_corner_count = num
+
         # ---- 画中画标题：参考图 · 匹配 N 点 ----
         self._pip_caption = f"参考图 · 角点 {num} 个"
 
@@ -1361,7 +1398,8 @@ class MediaOpsMixin:
         try:
             self.show_reference_frame(self._annotate_reference(
                 ref_img, '参考图',
-                current_image=getattr(self, '_current_measure_image', None)))
+                current_image=getattr(self, '_current_measure_image', None),
+                info=info))
         except Exception as exc:
             print(f"[姿态] 绘制参考图匹配点失败: {exc}")
 

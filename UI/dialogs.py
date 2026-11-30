@@ -8,17 +8,69 @@
 import os
 
 from PyQt5.QtCore import Qt, pyqtSignal, QRect
+from PyQt5.QtCore import QSize
 from PyQt5.QtGui import (QColor, QDragEnterEvent, QDropEvent, QPainter,
-                         QPen, QPixmap, QFont)
+                         QPen, QPixmap, QFont, QFontMetrics)
 from PyQt5.QtWidgets import (
     QDialog, QFileDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMessageBox, QPushButton, QAbstractItemView, QTableWidget,
-    QTableWidgetItem, QVBoxLayout,
+    QTableWidgetItem, QVBoxLayout, QSizePolicy,
 )
 
 from Core.distance.integrated_distance_calculator import (  # type: ignore
     AISDataReader, CAMERA_LAT, CAMERA_LON, haversine,
 )
+
+
+class ElidedLabel(QLabel):
+    """文字过长时用省略号收尾的标签
+
+    状态条上的提示文字长度**不可控**（"已加载: best.pt"、AIS 同步的整句话…），
+    而状态条本身宽度有限。普通 QLabel 会把多出来的字**直接裁掉**，
+    用户看到的是半截字；这里改成显示省略号，完整内容放进 tooltip。
+
+    实现上不重写 paintEvent（那会把 QSS 的胶囊底色弄丢），
+    而是按当前宽度把文字缩写成省略号版本再交给 QLabel 画。
+    """
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self._full_text = text or ""
+        self._shown_text = self._full_text
+        self.setToolTip(self._full_text)
+        # 宽度由布局决定，sizeHint 只作为"最小占位"，
+        # 否则长文本会把整条状态条撑宽（正是要避免的）。
+        # 水平方向用 Expanding：行内的富余宽度全给它，
+        # 文字放得下就完整显示，放不下才出现省略号。
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setMinimumWidth(60)
+
+    def setText(self, text):  # noqa: N802 - 沿用 Qt 的命名
+        """Qt 风格的方法名（覆盖 QLabel.setText）"""
+        self._full_text = text or ""
+        self.setToolTip(self._full_text)
+        self._relayout_text()
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._relayout_text()
+
+    def _relayout_text(self) -> None:
+        """按当前宽度算出省略版文字并交给 QLabel 显示"""
+        fm = QFontMetrics(self.font())
+        width = max(self.width() - 6, 24)
+        elided = fm.elidedText(self._full_text, Qt.ElideRight, width)
+        if elided == self._shown_text:
+            return
+        self._shown_text = elided
+        super().setText(elided)
+
+    def minimumSizeHint(self):  # noqa: N802
+        return QSize(self.minimumWidth(),
+                     super().minimumSizeHint().height())
+
+    def sizeHint(self):  # noqa: N802
+        return QSize(self.minimumWidth(), super().sizeHint().height())
 
 
 class MMSIDistanceDialog(QDialog):
@@ -202,10 +254,6 @@ class PiPDisplayLabel(DragDropLabel):
         self._pip_caption = caption or ""
         self.update()
 
-    def set_pip_caption(self, caption: str) -> None:
-        self._pip_caption = caption or ""
-        self.update()
-
     def clear_pip(self) -> None:
         self._pip_pixmap = None
         self._pip_caption = ""
@@ -217,34 +265,57 @@ class PiPDisplayLabel(DragDropLabel):
     # -- 绘制 ------------------------------------------------------
     def paintEvent(self, event):
         super().paintEvent(event)
+        painter = QPainter(self)
+        try:
+            self._draw_pip(painter)
+        finally:
+            painter.end()
+
+    def _content_rect(self):
+        """画中画依附的底图矩形；没有底图时就是控件本身"""
+        return QRect(0, 0, self.width(), self.height())
+
+    def _pip_rect(self):
+        """画中画在控件里的矩形（贴着底图右下角）；放不下时返回 None"""
+        pm = self._pip_pixmap
+        if pm is None or pm.isNull():
+            return None
+        if pm.width() <= 0 or pm.height() <= 0:
+            return None
+
+        host = self._content_rect()
+        if host is None or host.width() <= 0 or host.height() <= 0:
+            return None
+
+        target_w = max(80, int(host.width() * self._pip_ratio))
+        target_h = int(pm.height() * (target_w / float(pm.width())))
+        if target_h <= 0 or target_h >= host.height():
+            return None
+        margin = 8
+        x = host.x() + host.width() - target_w - margin
+        y = host.y() + host.height() - target_h - margin
+        if x < host.x() or y < host.y():
+            return None
+        return QRect(x, y, target_w, target_h)
+
+    def _draw_pip(self, painter):
+        """把画中画画到 painter 上（子类复用，避免重复实现）"""
         pm = self._pip_pixmap
         if pm is None or pm.isNull():
             return
-        if pm.width() <= 0 or pm.height() <= 0:
+        rect = self._pip_rect()
+        if rect is None:
             return
 
-        painter = QPainter(self)
-        try:
-            target_w = max(80, int(self.width() * self._pip_ratio))
-            target_h = int(pm.height() * (target_w / float(pm.width())))
-            if target_h <= 0 or target_h >= self.height():
-                return
-            margin = 8
-            x = self.width() - target_w - margin
-            y = self.height() - target_h - margin
-            if x < 0 or y < 0:
-                return
+        painter.drawPixmap(rect, pm)
+        painter.setPen(QPen(QColor(255, 255, 255, 220), 2))
+        painter.drawRect(rect)
 
-            painter.drawPixmap(QRect(x, y, target_w, target_h), pm)
-            painter.setPen(QPen(QColor(255, 255, 255, 220), 2))
-            painter.drawRect(QRect(x, y, target_w, target_h))
-
-            if self._pip_caption:
-                painter.setPen(QColor(255, 255, 255))
-                painter.drawText(QRect(x, max(0, y - 22), target_w, 20),
-                                 Qt.AlignLeft | Qt.AlignVCenter, self._pip_caption)
-        finally:
-            painter.end()
+        if self._pip_caption:
+            painter.setPen(QColor(255, 255, 255))
+            painter.drawText(QRect(rect.x(), max(0, rect.y() - 22),
+                                   rect.width(), 20),
+                             Qt.AlignLeft | Qt.AlignVCenter, self._pip_caption)
 
 
 class RoiCanvasLabel(PiPDisplayLabel):
@@ -278,6 +349,34 @@ class RoiCanvasLabel(PiPDisplayLabel):
         self._erase_enabled = False
         self._drag_start = None
         self._drag_now = None
+        #: 原图（自己缩放绘制，不交给 QLabel 直接画）
+        self._source_pixmap = None
+
+    # -- 画面 ------------------------------------------------------
+    def setPixmap(self, pm):
+        """保存原图并重绘（画面按控件大小等比缩放，不裁切）"""
+        self._source_pixmap = pm
+        # 原图交给 QLabel 会按原始像素画（超出控件就裁掉一半），
+        # 这里清空 QLabel 自己的 pixmap，改由 paintEvent 缩放绘制。
+        super().setPixmap(QPixmap())
+        self.update()
+
+    def setText(self, text):  # noqa: N802 - 与 Qt 命名保持一致
+        """设置占位文字（同时清掉画面）"""
+        self._source_pixmap = None
+        super().setText(text)
+        self.update()
+
+    def _content_rect(self):
+        """画面在控件里的矩形（等比缩放后居中）；没有画面时返回 None"""
+        geo = self._pixmap_geometry()
+        if geo is None:
+            return None
+        return QRect(geo[0], geo[1], geo[2], geo[3])
+
+    def source_pixmap(self):
+        """当前画面的原图（缩放前）；没有画面时返回 None"""
+        return self._source_pixmap
 
     # -- 外部接口 --------------------------------------------------
     def set_image_size(self, width: int, height: int) -> None:
@@ -350,15 +449,22 @@ class RoiCanvasLabel(PiPDisplayLabel):
 
     # -- 坐标换算 --------------------------------------------------
     def _pixmap_geometry(self):
-        """返回 (左上角 x, 左上角 y, 宽, 高)；没有画面时返回 None"""
-        pm = self.pixmap()
+        """画面在控件里的实际矩形 (x, y, w, h)；没有画面时返回 None
+
+        画面按**等比缩放**铺满控件（上下或左右留白），
+        这样窗口变大（全屏）时画面跟着放大，而不是被裁掉一半。
+        """
+        pm = self._source_pixmap
         if pm is None or pm.isNull():
             return None
         pw, ph = pm.width(), pm.height()
-        if pw <= 0 or ph <= 0:
+        aw, ah = self.width(), self.height()
+        if pw <= 0 or ph <= 0 or aw <= 0 or ah <= 0:
             return None
-        # frame_label 的对齐方式是 AlignCenter，画面正好居中
-        return ((self.width() - pw) // 2, (self.height() - ph) // 2, pw, ph)
+        scale = min(aw / float(pw), ah / float(ph))
+        dw = max(1, min(aw, int(round(pw * scale))))
+        dh = max(1, min(ah, int(round(ph * scale))))
+        return ((aw - dw) // 2, (ah - dh) // 2, dw, dh)
 
     def _widget_to_image(self, wx: int, wy: int):
         """控件坐标 → 图像坐标；落在画面外返回 None"""
@@ -434,10 +540,20 @@ class RoiCanvasLabel(PiPDisplayLabel):
 
     # -- 绘制 ------------------------------------------------------
     def paintEvent(self, event):
+        # 先让 QLabel 画自己的底色（QSS 里的背景/边框）
         super().paintEvent(event)
 
         painter = QPainter(self)
         try:
+            # 画面：等比缩放铺满控件（控件越大画面越大）
+            geo = self._pixmap_geometry()
+            if geo is not None and self._source_pixmap is not None:
+                painter.drawPixmap(QRect(geo[0], geo[1], geo[2], geo[3]),
+                                   self._source_pixmap)
+
+            # 画中画（姿态参考图 + 角点），贴着画面右下角
+            self._draw_pip(painter)
+
             # **范围不常驻显示**（交付反馈："绘制检测框时，不在画面中显示
             # （我只是给一个范围，不要显示在画面中）"）：画完之后不再画框，
             # 画面上只保留模型检出的船的检测框。

@@ -13,6 +13,7 @@ from UI.style import BASE_METRICS
 from UI.panels_stats import AccuracyStatsPanel
 from UI.panels_alert import AlertPanel
 from UI.panels_settings import SettingsPanel
+from UI.dialogs import ElidedLabel
 
 
 class UiBuildersMixin:
@@ -50,6 +51,8 @@ class UiBuildersMixin:
         # 否则界面缩放到 150% 时左右两块下限相加就超过屏幕宽度了。
         right_widget.setMinimumWidth(scale_px(640))
         main_splitter.addWidget(right_widget)
+        # 记住右面板（全屏时要把它藏起来，见 ViewOpsMixin）
+        self.right_panel = right_widget
 
         # 设置分割器比例：右侧略宽（操作项多），两侧都能随窗口等比伸缩
         main_splitter.setStretchFactor(0, 42)
@@ -84,7 +87,6 @@ class UiBuildersMixin:
                 show_trails=bool(self.trail_checkbox.isChecked()),
                 max_trails=count,
                 max_trail_points=point_count,
-                show_height_dimension=bool(self.height_dimension_checkbox.isChecked()),
                 show_segmentation=bool(self.segmentation_overlay_checkbox.isChecked()),
                 show_match_points=bool(self.match_points_checkbox.isChecked()),
             )
@@ -103,7 +105,7 @@ class UiBuildersMixin:
         'sharpen_checkbox', 'clahe_checkbox',
         'segmentation_checkbox',
         # 显示选项
-        'trail_checkbox', 'height_dimension_checkbox',
+        'trail_checkbox',
         'segmentation_overlay_checkbox', 'match_points_checkbox',
         # 其它开关
         'manual_override_checkbox', 'hardware_enable_checkbox',
@@ -169,7 +171,10 @@ class UiBuildersMixin:
         frame = getattr(self, 'frame_label', None)
         if frame is not None:
             try:
-                state['frame_pixmap'] = frame.pixmap()
+                # 画面控件自己缩放绘制，取的是**原图**
+                getter = getattr(frame, 'source_pixmap', None)
+                state['frame_pixmap'] = (getter() if getter is not None
+                                         else frame.pixmap())
             except Exception:
                 pass
         return state
@@ -293,11 +298,6 @@ class UiBuildersMixin:
         if idx < 0:
             return
         data = combo.itemData(idx)
-        if data == 'default':
-            if getattr(self, 'current_model_path', None) is not None:
-                self.current_model_path = None
-                detector.load_model(None)
-            return
         if data and getattr(self, 'current_model_path', None) != data:
             self.current_model_path = data
             detector.load_model(data)
@@ -493,24 +493,55 @@ class UiBuildersMixin:
         # 单独占一行：它和 6 个按钮挤在一行时，150% 字号下整行宽度超出侧栏，
         # Qt 只能从按钮里"抠"宽度，文字被裁掉半截（实测「上一张」差 2px）。
         # 状态胶囊挪到下一行右对齐，既腾出了空间，视觉上也更像状态条。
-        self.status_label = QLabel("就绪")
+        # 状态胶囊：用 ElidedLabel —— 提示文字长度不可控，
+        # 放不下时显示省略号（完整内容在 tooltip 里），而不是裁掉半截字。
+        self.status_label = ElidedLabel("就绪")
         self.status_label.setObjectName("statusPill")
 
         btn_row.addStretch()
 
         control_layout.addLayout(btn_row)
 
+        # ── 状态条：两个计数 + 状态胶囊 ──────────────────────────
+        #
+        # 「检测框: N」「去除范围: N」这两个计数原先跟在按钮后面，
+        # 四个按钮合并成一行后就没地方放了 —— 挪到状态条上，
+        # 既保住信息，又不占额外的一行。
         status_row = QHBoxLayout()
-        status_row.setSpacing(6)
-        status_row.addStretch()
-        status_row.addWidget(self.status_label)
+        status_row.setSpacing(10)
+
+        self.roi_count_label = QLabel("检测框: 0")
+        self.roi_count_label.setToolTip("已手动绘制的检测范围个数")
+        self.roi_count_label.setProperty("role", "caption")
+        status_row.addWidget(self.roi_count_label)
+
+        self.roi_erase_count_label = QLabel("去除范围: 0")
+        self.roi_erase_count_label.setToolTip("已绘制的去除范围个数")
+        self.roi_erase_count_label.setProperty("role", "caption")
+        status_row.addWidget(self.roi_erase_count_label)
+
+        # 状态胶囊：吃掉行内的富余宽度，文字放不下时显示省略号
+        status_row.addWidget(self.status_label, 1)
+
+        # ── 全屏按钮（第二十轮新增）──────────────────────────────
+        #
+        # "增加缩放/全屏功能：点击全屏放大为『只有船舶检测可视化』的界面，
+        #  再点还原"。按钮放在状态条最右端：那里宽度固定，
+        # 不会被状态文字挤走。
+        self.fullscreen_btn = QPushButton("全屏")
+        self.fullscreen_btn.setProperty("compact", "true")
+        self.fullscreen_btn.setToolTip("全屏显示船舶检测画面（Esc 退出）")
+        self.fullscreen_btn.clicked.connect(self.toggle_fullscreen)
+        status_row.addWidget(self.fullscreen_btn)
+
         control_layout.addLayout(status_row)
 
-        # 模型选择和检测频率控制
+        # 模型选择 + 检测频率（**合成一行**）
         #
-        # 分成两行：原来把「模型 / 刷新 / 导入 / 检测频率 / 字号」全塞在一行，
-        # 700px 宽的侧栏根本放不下，标签会被裁掉半截 —— 这是典型的"挤出来的界面"。
-        # 现在：上行放模型与界面缩放，下行放检测频率（只在视频时可用）。
+        # 第二十轮交付："调整检测频率的设置位置，增大可视化画面"。
+        # 原来「模型 / 刷新 / 导入」一行、「检测频率」一行，两条横排
+        # 把控制面板撑高将近 70px，画面区被挤小。现在合成一行：
+        # 左边模型，右边检测频率（只在视频时可用）。
         model_freq_row = QHBoxLayout()
         model_freq_row.setSpacing(10)
 
@@ -520,12 +551,12 @@ class UiBuildersMixin:
         model_freq_row.addWidget(model_label)
 
         self.model_combo = QComboBox()
-        self.model_combo.addItem("默认模型", "default")
         # 下拉里是权重文件名（可能很长）。不加约束的话，Qt 会按最长的一项
         # 算出 400 多像素的 sizeHint，把整行顶宽、把左侧视频区挤扁，
         # 表现为 150% 缩放下这一行偶尔被裁掉。
-        # 这里限死最宽 200px（名字太长显示省略号），完整路径放到提示气泡里。
-        self.model_combo.setMaximumWidth(scale_px(200))
+        # 这里限死最宽 150px（名字太长显示省略号），完整路径放到提示气泡里。
+        # 限到 150 是为了给同一行右边的「频率」腾位置。
+        self.model_combo.setMaximumWidth(scale_px(150))
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         model_freq_row.addWidget(self.model_combo)
 
@@ -543,37 +574,33 @@ class UiBuildersMixin:
         self.import_model_btn.clicked.connect(self._import_custom_model)
         model_freq_row.addWidget(self.import_model_btn)
 
-        model_freq_row.addStretch()
-
-        # 界面缩放：**已移到「设置」页**。
-        # 原来缩放滑块挤在顶栏的模型行里，和「模型 / 刷新 / 导入」抢宽度，
-        # 150% 缩放下整行放不下。现在顶栏只留模型相关控件，
-        # 缩放统一在 设置 → 外观 → 界面缩放 里调（默认 100%）。
-
-        control_layout.addLayout(model_freq_row)
-
-        # ── 下行：检测频率（仅视频可用） ──────────────────────────
-        freq_row = QHBoxLayout()
-        freq_row.setSpacing(10)
-
-        freq_label = QLabel("检测频率:")
-        freq_label.setProperty("role", "secondary")
-        freq_row.addWidget(freq_label)
-
+        # 检测频率（第二十轮：从"单独一行"挪到模型行）
+        #
+        # 原来它在模型行下面单独占一行，白白占掉一条控制面板的高度。
+        # 现在缩成一个紧凑下拉并到模型行：省下一整行给画面。
+        #
+        # 为什么不放状态条：状态条要显示"当前状态 + 两个计数 + 全屏按钮"，
+        # 而控制面板本身只有 ~500px 宽。把频率也塞进去，状态胶囊只剩
+        # 139px，中文提示会被省略号截掉一多半（实测「手动」两字直接看不见）。
+        # 状态胶囊的宽度直接决定提示信息能不能读全，所以频率让位。
         self.freq_combo = QComboBox()
         self.freq_combo.addItems(["1Hz", "2Hz", "5Hz", "10Hz"])
         self.freq_combo.setCurrentIndex(0)
         self.freq_combo.currentIndexChanged.connect(self._on_freq_changed)
         self.freq_combo.setEnabled(False)  # 初始禁用，视频播放时启用
-        freq_row.addWidget(self.freq_combo)
+        self.freq_combo.setProperty("compact", "true")
+        self.freq_combo.setToolTip("检测频率：仅视频可用，每秒检测几次")
+        self.freq_combo.setMinimumWidth(scale_px(62))
+        model_freq_row.addWidget(self.freq_combo)
 
-        # 频率提示
-        self.freq_hint = QLabel("(仅视频)")
-        self.freq_hint.setProperty("role", "caption")
-        freq_row.addWidget(self.freq_hint)
+        model_freq_row.addStretch()
 
-        freq_row.addStretch()
-        control_layout.addLayout(freq_row)
+        control_layout.addLayout(model_freq_row)
+
+        # 界面缩放：**已移到「设置」页**。
+        # 原来缩放滑块挤在顶栏的模型行里，和「模型 / 刷新 / 导入」抢宽度，
+        # 150% 缩放下整行放不下。现在顶栏只留模型相关控件，
+        # 缩放统一在 设置 → 外观 → 界面缩放 里调（默认 100%）。
 
         # ── 手动绘制检测框（框内补检） ──────────────────────────────
         #
@@ -590,6 +617,7 @@ class UiBuildersMixin:
         self.roi_draw_btn = QPushButton("绘制检测框")
         self.roi_draw_btn.setCheckable(True)
         self.roi_draw_btn.setProperty("variant", "secondary")
+        self.roi_draw_btn.setProperty("compact", "true")
         self.roi_draw_btn.setToolTip(
             "打开后在画面上按住左键拖出一个范围；\n"
             "这个框只是**限定检测范围**，本身不是检测结果 ——\n"
@@ -602,16 +630,10 @@ class UiBuildersMixin:
 
         self.roi_clear_btn = QPushButton("清除检测框")
         self.roi_clear_btn.setProperty("variant", "ghost")
+        self.roi_clear_btn.setProperty("compact", "true")
         self.roi_clear_btn.setToolTip("清空所有手动绘制的检测框")
         self.roi_clear_btn.clicked.connect(self._on_roi_clear_clicked)
         roi_row.addWidget(self.roi_clear_btn)
-
-        self.roi_count_label = QLabel("检测框: 0")
-        self.roi_count_label.setToolTip("已手动绘制的检测范围个数")
-        self.roi_count_label.setProperty("role", "caption")
-        roi_row.addWidget(self.roi_count_label)
-        roi_row.addStretch()
-        control_layout.addLayout(roi_row)
 
         # ── 去除检测框（画一个区域，去掉区域内的检测框）───────────────
         #
@@ -619,12 +641,13 @@ class UiBuildersMixin:
         # 然后去除这个区域内的检测框，包括自动检测的框也可以通过这种方式去除"。
         # 交互方式与上面的「绘制检测框」完全一致，语义相反：
         # 上面是**加**检测范围，这里是**减**。
-        erase_row = QHBoxLayout()
-        erase_row.setSpacing(6)
-
+        # 「去除检测框 / 清除去除范围」与上面四个按钮**同处一行**
+        # （第二十轮交付："绘制检测框、清除检测框、去除检测框、清除去除范围
+        #   放在同一行（现在两行）"）。
         self.roi_erase_btn = QPushButton("去除检测框")
         self.roi_erase_btn.setCheckable(True)
         self.roi_erase_btn.setProperty("variant", "secondary")
+        self.roi_erase_btn.setProperty("compact", "true")
         self.roi_erase_btn.setToolTip(
             "打开后在画面上按住左键拖出一个范围；\n"
             "这个范围内的检测框会被**彻底去掉** ——\n"
@@ -633,20 +656,19 @@ class UiBuildersMixin:
             "可画多个范围。"
         )
         self.roi_erase_btn.toggled.connect(self._on_roi_erase_toggled)
-        erase_row.addWidget(self.roi_erase_btn)
+        roi_row.addWidget(self.roi_erase_btn)
 
         self.roi_erase_clear_btn = QPushButton("清除去除范围")
         self.roi_erase_clear_btn.setProperty("variant", "ghost")
+        self.roi_erase_clear_btn.setProperty("compact", "true")
         self.roi_erase_clear_btn.setToolTip("清空所有去除范围，恢复被去掉的检测框")
         self.roi_erase_clear_btn.clicked.connect(self._on_roi_erase_clear_clicked)
-        erase_row.addWidget(self.roi_erase_clear_btn)
+        roi_row.addWidget(self.roi_erase_clear_btn)
 
-        self.roi_erase_count_label = QLabel("去除范围: 0")
-        self.roi_erase_count_label.setToolTip("已绘制的去除范围个数")
-        self.roi_erase_count_label.setProperty("role", "caption")
-        erase_row.addWidget(self.roi_erase_count_label)
-        erase_row.addStretch()
-        control_layout.addLayout(erase_row)
+        # 两个计数（「检测框: N」「去除范围: N」）在状态条上，
+        # 这里只留四个按钮 —— 150% 缩放下这一行的宽度刚好够四个按钮。
+        roi_row.addStretch()
+        control_layout.addLayout(roi_row)
 
         # 视频进度条（可拖动）
         self.video_slider = QSlider(Qt.Horizontal)
@@ -699,6 +721,9 @@ class UiBuildersMixin:
         control_layout.addLayout(video_progress_layout)
 
         layout.addWidget(control_panel)
+
+        # 记住控制面板（全屏时要把它藏起来，见 ViewOpsMixin）
+        self.control_panel = control_panel
 
         return widget
 
@@ -1161,7 +1186,11 @@ class UiBuildersMixin:
         # 改成每行一个字段后，最宽的一行也只有「标签 + 输入框 + 一个按钮」，
         # 在任何缩放比例下都不会挤爆。
 
-        # ── 第一行：数据文件选择 ──
+        # ── 第一行：数据文件选择 + 浏览 + 加载数据（同一行）────────
+        #
+        # 第二十轮交付："把【浏览】按钮与【AIS 数据文件输入框】、
+        # 【加载数据】按钮放在同一行"。原来「浏览」独占第 0 行末尾、
+        # 「加载数据」在第 1 行开头，卡片被撑成四行高。
         layout.addWidget(QLabel("AIS数据文件:"), 0, 0)
         self.ais_csv_edit = QLineEdit()
         self.ais_csv_edit.setPlaceholderText("选择或拖入 .csv 数据文件")
@@ -1180,22 +1209,24 @@ class UiBuildersMixin:
         self.ais_browse_btn.clicked.connect(self._ais_browse_file)
         layout.addWidget(self.ais_browse_btn, 0, 2)
 
-        # ── 第二行：加载按钮 + 加载状态 ──
         self.ais_load_btn = QPushButton("加载数据")
         self.ais_load_btn.setProperty("variant", "secondary")
         self.ais_load_btn.clicked.connect(self._ais_load_data)
-        layout.addWidget(self.ais_load_btn, 1, 0)
+        layout.addWidget(self.ais_load_btn, 0, 3)
 
-        # AIS 数据加载状态标签 (修复闪退)
+        # ── 第二行：AIS 数据加载状态 ──
+        #
+        # 状态提示**独占一行**（横跨后三列）：这里会显示"AIS数据加载成功"
+        # 或带绝对路径的错误信息，挤到按钮旁边会被按钮挤没/被裁掉半截。
         self.ais_load_status = QLabel("")
         self.ais_load_status.setWordWrap(True)
         # 自动换行的 QLabel，其 minimumSizeHint 是"整段文字不换行"的宽度。
         # 这段提示里有绝对路径，宽度会到 800px 以上，把整张卡片撑出框。
         # 给一个明确的最小宽度，让它按实际宽度折行。
         self.ais_load_status.setMinimumWidth(scale_px(80))
-        layout.addWidget(self.ais_load_status, 1, 1, 1, 2)
+        layout.addWidget(self.ais_load_status, 1, 0, 1, 4)
 
-        # ── 第三行：MMSI ──
+        # ── 第三行：MMSI + 确认目标并同步（同一行）────────────────
         layout.addWidget(QLabel("船号(MMSI):"), 2, 0)
         self.ais_mmsi_edit = QLineEdit()
         self.ais_mmsi_edit.setPlaceholderText("输入目标船MMSI")
@@ -1205,26 +1236,28 @@ class UiBuildersMixin:
         self.ais_mmsi_edit.textChanged.connect(self._on_mmsi_input_changed)
         layout.addWidget(self.ais_mmsi_edit, 2, 1)
 
-        # MMSI 实时验证状态标签
+        self.ais_detect_btn = QPushButton("确认目标并同步")
+        self.ais_detect_btn.setProperty("compact", "true")
+        self.ais_detect_btn.clicked.connect(self._compute_ais_and_detect)
+        layout.addWidget(self.ais_detect_btn, 2, 2)
+
+        # ── 第四行：MMSI 验证状态 + 结果 / 错误状态 ───────────────
+        #
+        # 「目标在库中 / 不在库」和「距离：XXX」这两条提示**必须完整可见**，
+        # 所以各占一格、横向并排：MMSI 状态放在标签列（窄），
+        # 结果提示横跨后三列（宽，长句子有地方折行）。
         self.ais_mmsi_status = QLabel("等待输入...")
         self.ais_mmsi_status.setWordWrap(True)
         self.ais_mmsi_status.setMinimumWidth(scale_px(80))
-        layout.addWidget(self.ais_mmsi_status, 2, 2)
+        layout.addWidget(self.ais_mmsi_status, 3, 0)
 
-        # 设置列伸缩：路径框 / 状态文字吸收多余宽度，标签与按钮保持内容宽度
-        layout.setColumnStretch(1, 1)
-
-        # ── 计算 & 检测按钮 ──
-        self.ais_detect_btn = QPushButton("确认目标并同步")
-        self.ais_detect_btn.setMinimumHeight(scale_px(36))
-        self.ais_detect_btn.clicked.connect(self._compute_ais_and_detect)
-        layout.addWidget(self.ais_detect_btn, 3, 0)
-
-        # ── 结果 / 错误状态行 ──
         self.ais_result_label = QLabel("")
         self.ais_result_label.setWordWrap(True)
         self.ais_result_label.setMinimumWidth(scale_px(80))
-        layout.addWidget(self.ais_result_label, 3, 1, 1, 2)
+        layout.addWidget(self.ais_result_label, 3, 1, 1, 3)
+
+        # 设置列伸缩：路径框 / 状态文字吸收多余宽度，标签与按钮保持内容宽度
+        layout.setColumnStretch(1, 1)
 
         # 内部状态存储
         self._ais_reader = None
@@ -1872,14 +1905,6 @@ class UiBuildersMixin:
         trail_count_row.addWidget(self.trail_point_combo)
         trail_count_row.addStretch()
         display_layout.addLayout(trail_count_row)
-
-        self.height_dimension_checkbox = QCheckBox("显示高度尺寸标注")
-        self.height_dimension_checkbox.setChecked(True)
-        self.height_dimension_checkbox.setToolTip(
-            "在检测框左侧绘制机械制图式的垂直尺寸线，标出量测区间与高度值"
-        )
-        self.height_dimension_checkbox.toggled.connect(self._on_trail_options_changed)
-        display_layout.addWidget(self.height_dimension_checkbox)
 
         # 注意：这里**不能**再叫 segmentation_checkbox ——
         # 上面「图像分割精化上下边缘」组里已经有一个同名属性表示

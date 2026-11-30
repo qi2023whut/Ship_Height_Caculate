@@ -509,6 +509,12 @@ def _qss(d: dict, m: Dict[str, int]) -> str:
             QPushButton[variant="ghost"]:hover {{
                 background-color: {d['hover_fill']};
             }}
+            /* 紧凑按钮：一行里要放四五个控件时用，字号与内边距都收一收 */
+            QPushButton[compact="true"] {{
+                padding: {m['control_pad_v']}px {m['radius_control']}px;
+                min-height: {m['control_min_h']}px;
+                font-size: {m['font_caption']}px;
+            }}
             /* 危险操作 */
             QPushButton[variant="danger"] {{
                 background-color: {d['danger']};

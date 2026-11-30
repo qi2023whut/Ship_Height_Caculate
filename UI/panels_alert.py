@@ -373,6 +373,10 @@ class AlertPanel(QWidget):
         self.ack_btn = QPushButton("确认选中")
         self.ack_btn.setToolTip("把选中的超高事件标记为已处理（不再计入待处理数）")
         self.ack_btn.clicked.connect(self._on_acknowledge)
+        self.delete_btn = QPushButton("删除选中")
+        self.delete_btn.setProperty("variant", "danger")
+        self.delete_btn.setToolTip("彻底删除选中的这几条超高事件记录（不可恢复）")
+        self.delete_btn.clicked.connect(self._on_delete_selected)
         self.ack_all_btn = QPushButton("全部确认")
         self.ack_all_btn.setToolTip("把当前筛选条件下的全部未处理事件标记为已处理")
         self.ack_all_btn.clicked.connect(self._on_acknowledge_all)
@@ -382,7 +386,8 @@ class AlertPanel(QWidget):
         self.clear_btn = QPushButton("清空已处理")
         self.clear_btn.setToolTip("彻底删除当前筛选条件下的已处理记录（不可恢复）")
         self.clear_btn.clicked.connect(self._on_clear)
-        for b in (self.ack_btn, self.ack_all_btn, self.export_btn, self.clear_btn):
+        for b in (self.ack_btn, self.delete_btn, self.ack_all_btn,
+                  self.export_btn, self.clear_btn):
             e_btn.addWidget(b)
         e_btn.addStretch()
         e_lay.addLayout(e_btn)
@@ -779,6 +784,9 @@ class AlertPanel(QWidget):
                         item.setData(Qt.UserRole, int(r.get('id', 0) or 0))
                     except (TypeError, ValueError):
                         item.setData(Qt.UserRole, 0)
+                    # 再存一份事件去重键：内存里尚未入库的记录没有主键，
+                    # 删除时靠这个键定位到内存列表里的那一条
+                    item.setData(Qt.UserRole + 1, self._event_key(r))
                 if col == 5:
                     # 颜色按严重度给，不再写死"三级/四级才是红"——
                     # 用户自建的等级也要能一眼看出轻重
@@ -907,6 +915,77 @@ class AlertPanel(QWidget):
                     self.db_manager.acknowledge_over_height_events(event_id)
             except Exception as exc:
                 print(f"[预警] 复位失败: {exc}")
+        # 内存副本也要改成"已处理" —— 否则刷新后这一行又变回"待处理"，
+        # 待处理计数也跟着对不上
+        keys = set(self._selected_keys())
+        for ev in self._events:
+            if self._event_key(ev) in keys:
+                ev['acknowledged'] = 1
+                ev['ack_time'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        self.refresh()
+
+    def _selected_keys(self) -> List[str]:
+        """取选中行的事件去重键（用于定位内存里的那条记录）"""
+        keys: List[str] = []
+        for r in {i.row() for i in self.event_table.selectedIndexes()}:
+            item = self.event_table.item(r, 0)
+            if item is None:
+                continue
+            key = item.data(Qt.UserRole + 1)
+            if key:
+                keys.append(str(key))
+        return keys
+
+    def _on_delete_selected(self) -> None:
+        """删除选中的超高事件记录（一条一条地删）
+
+        第二十轮交付："超高事件记录支持删除某一条" ——
+        原来只能「清空已处理」批量删，现在可以只删选中的那几条。
+        """
+        rows = {i.row() for i in self.event_table.selectedIndexes()}
+        if not rows:
+            QMessageBox.information(self, "超限预警", "请先选中要删除的事件。")
+            return
+
+        event_ids: List[int] = []
+        keys: List[str] = []
+        for r in rows:
+            item = self.event_table.item(r, 0)
+            if item is None:
+                continue
+            try:
+                event_id = int(item.data(Qt.UserRole) or 0)
+            except (TypeError, ValueError):
+                event_id = 0
+            if event_id > 0:
+                event_ids.append(event_id)
+            key = item.data(Qt.UserRole + 1)
+            if key:
+                keys.append(str(key))
+
+        if not event_ids and not keys:
+            QMessageBox.information(self, "超限预警", "选中的行没有可删除的记录。")
+            return
+
+        answer = QMessageBox.question(
+            self, "超限预警",
+            f"将删除选中的 {len(event_ids) or len(keys)} 条超高事件记录。\n"
+            f"删除后无法恢复，是否继续？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+
+        if event_ids and self.db_manager is not None:
+            try:
+                self.db_manager.clear_over_height_events(event_ids=event_ids)
+            except Exception as exc:
+                print(f"[预警] 删除失败: {exc}")
+
+        # 内存副本一并去掉，否则刷新后它又冒出来（内存里没删，界面照旧显示）
+        if keys:
+            key_set = set(keys)
+            self._events = [ev for ev in self._events
+                            if self._event_key(ev) not in key_set]
         self.refresh()
 
     def _ack_by_key(self, event_time: str) -> None:

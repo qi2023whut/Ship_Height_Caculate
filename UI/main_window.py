@@ -33,7 +33,7 @@ from .prefs import AppPreferences
 from .threads import ImageExtractThread, VideoProcessThread
 from .mixins import (
     UiBuildersMixin, AisOpsMixin, HardwareOpsMixin, DatabaseOpsMixin,
-    FeaturesOpsMixin, MediaOpsMixin, ResultOpsMixin,
+    FeaturesOpsMixin, MediaOpsMixin, ResultOpsMixin, ViewOpsMixin,
 )
 
 __all__ = [
@@ -52,6 +52,7 @@ class ShipHeightMainWindow(
     FeaturesOpsMixin,
     MediaOpsMixin,
     ResultOpsMixin,
+    ViewOpsMixin,
     QMainWindow,
 ):
     """主UI窗口（全面可视化版）
@@ -227,8 +228,11 @@ class ShipHeightMainWindow(
         # 上次选中的模型
         try:
             combo = getattr(self, 'model_combo', None)
-            if combo is not None and prefs.last_model:
-                idx = combo.findData(prefs.last_model)
+            if combo is not None:
+                idx = combo.findData(prefs.last_model) if prefs.last_model else -1
+                if idx < 0 and combo.count() > 0:
+                    # 上次选的模型没了 → 落到列表里的第一个
+                    idx = 0
                 if idx >= 0:
                     combo.blockSignals(True)
                     combo.setCurrentIndex(idx)
