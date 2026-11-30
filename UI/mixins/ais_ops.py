@@ -262,9 +262,25 @@ class AisOpsMixin:
         set_role(self.ais_result_label, "danger")
 
     def _on_main_measure_clicked(self):
-        """用户独立控制：点击触发最终的综合测量与高度计算"""
+        """用户独立控制：点击触发最终的综合测量与高度计算（仅图片检测）"""
+        # 视频是**逐帧自动测量**的，点这个按钮没有意义。
+        # 更要紧的是：视频模式下 ``current_image_path`` 还是"打开视频前
+        # 那张旧图"的路径，继续往下走会对旧图偷偷重跑一次图片检测。
+        video_thread = getattr(self, 'video_thread', None)
+        if video_thread is not None and callable(
+                getattr(video_thread, 'isRunning', None)):
+            try:
+                running = bool(video_thread.isRunning())
+            except Exception:
+                running = False
+            if running:
+                self.status_label.setText(
+                    "ℹ️ 视频为逐帧自动测量，无需点击本按钮；"
+                    "本按钮用于图片检测：先选图 → 填好距离 → 点此按钮出高度。")
+                return
+
         if not self.current_image_path:
-            self.status_label.setText("⚠ 请在「图片模式」或暂停视频时执行测量")
+            self.status_label.setText("⚠ 请先在「图片模式」下选择图片，再点击本按钮")
             return
 
         # 确定使用的距离来源
@@ -368,6 +384,15 @@ class AisOpsMixin:
             self.detector.sr_scale = self.enable_features.get('sr_scale', 2.0)
             self.detector.enhancement_methods = self.enable_features.get('enhancement_methods', [])
             self.detector.optical_methods = self.enable_features.get('optical_methods', [])
+            # 接上死代码：界面上选的 LK / Farneback 以前只存着没人用，
+            # 现在真正下发给边缘精化器（影响帧间位移估计与 LK 光流路径）。
+            try:
+                _methods = list(self.detector.optical_methods or [])
+                _edge = getattr(self.detector, 'edge_extractor', None)
+                if _edge is not None and _methods:
+                    _edge.set_method(_methods[0])
+            except Exception as exc:
+                print(f"[光流] 方法设置失败: {exc}")
 
             try:
                 # 正确处理手动覆盖逻辑

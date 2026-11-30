@@ -136,7 +136,7 @@ BASE_METRICS: Dict[str, int] = {
     "row_pad_v": 6,
     "row_pad_h": 8,
     "tab_pad_v": 9,
-    "tab_pad_h": 16,
+    "tab_pad_h": 12,
     "group_margin": 16,
     "group_pad": 14,
     "progress_h": 8,
@@ -627,7 +627,7 @@ def _qss(d: dict, m: Dict[str, int]) -> str:
                 border: none;
                 border-bottom: 2px solid transparent;
                 padding: {m['tab_pad_v']}px {m['tab_pad_h']}px;
-                margin-right: 4px;
+                margin-right: 2px;
                 font-size: {m['font_body']}px;
                 font-weight: 500;
             }}

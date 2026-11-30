@@ -14,6 +14,10 @@ track_uid = "<session_id>:<track_id>"，全局唯一，避免不同会话的编�
 track_uid 改用 "mmsi:<MMSI>"。这样同一艘船在换视频、换会话之后
 数据库里的 ID 仍然是同一个 —— 不会再出现"每换一段数据 ID 就变一次"。
 没有 MMSI 时才退回会话内编号。
+
+注意：track_uid 相同**不代表**同一行记录 —— 数据库的唯一键是
+``(track_uid, session_id)``，所以同一条船被反复检测时，每次检测各留一行，
+配合 ``detected_at``（本次检测发生的时刻）可以逐条区分。
 """
 import datetime
 import uuid
@@ -147,6 +151,7 @@ class TrackStore:
             raw_height=float(getattr(track, 'raw_height', 0.0) or 0.0),
             distance=float(getattr(track, 'distance', 0.0) or 0.0),
             is_predicted=bool(getattr(track, 'status', None) == 'lost'),
+            session_id=self._session_id,
         )
 
     def save_observations(self, track, timestamp: str) -> None:
@@ -175,6 +180,7 @@ class TrackStore:
                 raw_height=float(getattr(obs, 'raw_height', 0.0) or 0.0),
                 distance=float(getattr(obs, 'distance', 0.0) or 0.0),
                 is_predicted=bool(getattr(obs, 'is_predicted', False)),
+                session_id=self._session_id,
             )
 
     # ------------------------------------------------------------------

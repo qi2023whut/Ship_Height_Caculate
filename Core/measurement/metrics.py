@@ -54,6 +54,7 @@ class MetricSample:
     字段与数据库 ``metric_samples`` 表一一对应。
     """
     session_id: str = ""
+    detected_at: str = ""                # 本次**检测**发生的时刻（非船舶画面时间）
     source_type: str = "image"          # image / video
     source_path: str = ""
     track_uid: str = ""
@@ -96,6 +97,7 @@ class MetricSample:
         """转成数据库一行（字段名与 metric_samples 表一致）"""
         return {
             'session_id': self.session_id,
+            'detected_at': self.detected_at,
             'source_type': self.source_type,
             'source_path': self.source_path,
             'track_uid': self.track_uid,
@@ -129,6 +131,7 @@ class MetricSample:
 
 def build_sample(ship: Any,
                  session_id: str = "",
+                 detected_at: str = "",
                  source_type: str = "image",
                  source_path: str = "",
                  timestamp: str = "",
@@ -143,6 +146,7 @@ def build_sample(ship: Any,
     由一条检测结果构造指标样本
 
     :param ship: :class:`Core.measurement.types.ShipDetectionResult`
+    :param detected_at: 本次检测发生的时刻（与画面 OSD 时间无关）
     :param reference_height: **改正后口径**的参考值（0 / None 表示没有）
     :param raw_reference_height: **改正前口径**的参考值；
         0 表示与 ``reference_height`` 相同（手工填一个真值的情形）
@@ -165,6 +169,7 @@ def build_sample(ship: Any,
 
     sample = MetricSample(
         session_id=session_id or '',
+        detected_at=detected_at or '',
         source_type=source_type or 'image',
         source_path=source_path or '',
         track_uid=track_uid or '',

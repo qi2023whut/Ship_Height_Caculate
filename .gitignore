@@ -5,6 +5,9 @@ test_example_data/
 example_data/
 *.db
 
+# ===== 运行时用户数据（第十九轮起随项目存放，不入库）=====
+DataBase/user/
+
 # ===== 训练与运行产物 =====
 runs/
 weights/

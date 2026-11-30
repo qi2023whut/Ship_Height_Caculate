@@ -96,7 +96,7 @@ check('界面上没有邮件相关文案残留', not UI_TEXT_HITS, '; '.join(UI_
 section('B. 接口层：Core.alerting 不再有邮件接口')
 
 import Core.alerting as alerting  # noqa: E402
-from Core.alerting.config import AlertContact, BridgeAlertConfig  # noqa: E402
+from Core.alerting.config import BridgeAlertConfig  # noqa: E402
 
 check('Core.alerting 不导出 EmailSettings',
       not hasattr(alerting, 'EmailSettings'))
@@ -115,11 +115,28 @@ cfg = BridgeAlertConfig()
 check('BridgeAlertConfig 没有 email 属性', not hasattr(cfg, 'email'))
 check('配置序列化结果里没有 email 段', 'email' not in cfg.to_dict(),
       str(sorted(cfg.to_dict().keys())))
-check('AlertContact 没有 email 字段', 'email' not in AlertContact().to_dict(),
-      str(AlertContact().to_dict()))
-check('AlertContact 仍保留姓名/电话/关注等级',
-      set(AlertContact().to_dict()) == {'name', 'phone', 'min_level'},
-      str(sorted(AlertContact().to_dict())))
+# 第十九轮起「预警联系人」整套功能已删除
+check('BridgeAlertConfig 没有 contacts 属性', not hasattr(cfg, 'contacts'))
+check('配置序列化结果里没有 contacts 段', 'contacts' not in cfg.to_dict(),
+      str(sorted(cfg.to_dict().keys())))
+check('Core.alerting 不导出 AlertContact',
+      not hasattr(alerting, 'AlertContact')
+      and not any('Contact' in name for name in alerting.__all__),
+      str(alerting.__all__))
+try:
+    from Core.alerting import AlertContact  # noqa: F401
+    contact_imported = True
+except ImportError:
+    contact_imported = False
+check('from Core.alerting import AlertContact 会抛 ImportError',
+      not contact_imported)
+try:
+    from Core.alerting.config import AlertContact  # noqa: F401
+    cfg_contact_imported = True
+except ImportError:
+    cfg_contact_imported = False
+check('from Core.alerting.config import AlertContact 会抛 ImportError',
+      not cfg_contact_imported)
 
 # ----------------------------------------------------------------------
 section('C. 数据兼容：旧配置里的 email 段被忽略且不报错')
@@ -143,19 +160,20 @@ old_cfg = BridgeAlertConfig.load(old_path)
 check('旧配置文件仍能正常读取', old_cfg.threshold_m == 30.0)
 check('旧配置里的 email 段被忽略',
       not hasattr(old_cfg, 'email') and 'email' not in old_cfg.to_dict())
-check('旧联系人里的邮箱被忽略、其余字段保留',
-      old_cfg.contacts[0].name == '张三'
-      and old_cfg.contacts[0].phone == '13800000000'
-      and old_cfg.contacts[0].min_level == '二级'
-      and 'email' not in old_cfg.contacts[0].to_dict(),
-      str(old_cfg.contacts[0].to_dict()))
+# 第十九轮起联系人整体删除：旧文件里的 contacts 段也必须被忽略
+check('旧配置里的 contacts 段被忽略',
+      not hasattr(old_cfg, 'contacts') and 'contacts' not in old_cfg.to_dict(),
+      str(sorted(old_cfg.to_dict().keys())))
+check('旧配置里的联系人不会复活',
+      'contacts' not in old_cfg.to_dict()
+      and not hasattr(old_cfg, 'add_contact')
+      and not hasattr(old_cfg, 'remove_contact'))
 
 new_path = os.path.join(tmp_dir, 'new.json')
-cfg.contacts = [AlertContact(name='李四', phone='13900000000', min_level='一级')]
 check('新配置保存成功', cfg.save(new_path))
 saved = json.load(open(new_path, encoding='utf-8'))
 check('落盘的配置文件里没有 email 段',
-      'email' not in saved and 'email' not in saved.get('contacts', [{}])[0],
+      'email' not in saved and 'contacts' not in saved,
       str(sorted(saved.keys())))
 
 # ----------------------------------------------------------------------
@@ -180,11 +198,20 @@ check('面板没有发信线程相关方法',
               ('_send_alert_mail', '_on_mail_result', '_on_test_email',
                '_collect_email', '_apply_email_to_ui')))
 
-headers = [panel.contact_table.horizontalHeaderItem(i).text()
-           for i in range(panel.contact_table.columnCount())]
-check('联系人表只剩三列（姓名/电话/关注等级）',
-      headers == ['姓名', '电话', '关注等级'], str(headers))
-check('联系人表没有「邮箱」列', '邮箱' not in headers, str(headers))
+# 第十九轮起「预警联系人」整套功能已删除：
+# 面板上不再有联系人表，也没有「邮箱」列这种残留。
+check('预警联系人功能已彻底不存在（面板无联系人表）',
+      not hasattr(panel, 'contact_table')
+      and not hasattr(panel, 'contact_group')
+      and not hasattr(panel, '_load_contacts_to_table')
+      and not hasattr(panel, '_collect_contacts')
+      and not hasattr(panel, '_on_add_contact')
+      and not hasattr(panel, '_on_remove_contact')
+      and not hasattr(panel, 'commit_contacts'))
+check('面板上没有「联系人」相关控件',
+      not any(hasattr(panel, name) for name in
+              ('contact_name_edit', 'contact_phone_edit', 'contact_level_combo',
+               'add_contact_btn', 'remove_contact_btn')))
 
 # ----------------------------------------------------------------------
 section('E. 功能未受损：预警主流程照常工作')
@@ -200,8 +227,12 @@ check('等级判定仍正常（24.9 m → 不触发）', classify(24.9, cfg) is 
 ev = evaluate(30.5, cfg, mmsi='413123456')
 check('超高事件仍能生成', ev is not None)
 check('事件等级正确', ev is not None and ev.alert_level == '三级')
-check('事件仍记录该通知的联系人',
-      ev is not None and set(ev.notified) == {'李四'}, str(ev.notified if ev else ''))
+# 第十九轮起 notified 字段（"已通知名单"）整体删除
+check('事件不再带 notified 字段',
+      ev is not None and not hasattr(ev, 'notified'))
+check('事件核心字段仍然完整',
+      ev is not None and ev.mmsi == '413123456'
+      and ev.source_type == 'image' and ev.alert_level == '三级')
 
 # 面板收到事件后横幅照常刷新
 panel.on_over_height({
@@ -209,7 +240,7 @@ panel.on_over_height({
     'height_m': 30.5, 'threshold_m': 30.0, 'level_threshold_m': 30.0,
     'exceed_ratio': 1.016, 'alert_level': '三级', 'source_type': 'video',
     'source_path': 'D:/clip.mp4', 'frame_index': 3, 'distance_m': 100.0,
-    'confidence': 0.9, 'notified': '李四',
+    'confidence': 0.9,
 })
 check('面板横幅能显示超高事件', '三级' in panel.banner.text(),
       panel.banner.text())

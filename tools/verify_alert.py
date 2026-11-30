@@ -46,7 +46,7 @@ def approx(a, b, tol=1e-6):
 
 # ----------------------------------------------------------------------
 section('1. 等级判定（绝对高度）')
-from Core.alerting.config import (AlertContact, BridgeAlertConfig,  # noqa: E402
+from Core.alerting.config import (BridgeAlertConfig,  # noqa: E402
                                    default_level_thresholds, level_rank)
 from Core.alerting.evaluator import classify, evaluate, summarize_events  # noqa: E402
 
@@ -89,15 +89,10 @@ cfg0.levels = {}
 check('阈值为 0 时不判定', classify(100.0, cfg0) is None)
 
 # ----------------------------------------------------------------------
-section('2. 联系人匹配')
-c_general = AlertContact('张三', '13800000000', '一级')
-c_serious = AlertContact('李四', '13900000000', '三级')
-cfg.contacts = [c_general, c_serious]
-check('一级通知「一级」联系人', c_general.should_notify('一级'))
-check('一级不通知「三级」联系人', not c_serious.should_notify('一级'))
-check('三级通知「三级」联系人', c_serious.should_notify('三级'))
-check('三级事件也通知「三级」联系人', c_serious.should_notify('三级'))
-
+section('2. 事件生成')
+#
+# 第十九轮起「预警联系人」整套功能已删除：
+# 超限预警只保留"阈值 + 等级 + 事件记录"，不再有联系人与"已通知名单"。
 ev = evaluate(30.5, cfg, mmsi='413123456')
 check('超阈生成事件', ev is not None)
 check('事件等级正确', ev.alert_level == '三级', ev.alert_level if ev else '')
@@ -106,22 +101,14 @@ check('事件记录了触发高度', approx(ev.level_threshold_m, 30.0),
 check('事件相对净空的比例正确', approx(ev.exceed_ratio, 30.5 / 30.0, 1e-3),
       ev.exceed_ratio if ev else '')
 check('事件带 MMSI', ev.mmsi == '413123456')
-check('达到关注等级的联系人都会被通知（门槛低的也要知道更严重的）',
-      set(ev.notified) == {'张三', '李四'}, ev.notified)
-
-# 门槛高于事件等级的联系人**不应**被通知
-c_urgent = AlertContact('王五', '13700000000', '四级')
-cfg.contacts = [c_general, c_serious, c_urgent]
-ev_u = evaluate(30.5, cfg, mmsi='413123456')
-check('关注等级高于事件等级的联系人不被通知',
-      '王五' not in ev_u.notified and set(ev_u.notified) == {'张三', '李四'},
-      ev_u.notified)
-cfg.contacts = [c_general, c_serious]
+check('事件不再带 notified（已通知名单）',
+      ev is not None and not hasattr(ev, 'notified'))
 check('事件描述含船号与高度', '413123456' in ev.message() and '30.50' in ev.message())
 
 row = ev.to_row()
-check('事件字典含全部 18 个列', len(row) == 18, f'{len(row)} 列')
+check('事件字典含全部 17 个列', len(row) == 17, f'{len(row)} 列')
 check('事件字典含来源字段', 'source_type' in row and 'source_path' in row)
+check('事件字典里没有 notified 键', 'notified' not in row)
 
 check('禁用时不生成事件', evaluate(100.0, BridgeAlertConfig(enabled=False,
                                                            threshold_m=30.0)) is None)
@@ -134,17 +121,15 @@ check('事件汇总最高等级正确', summary['max_level'] == '三级')
 section('3. 配置持久化')
 tmp_dir = tempfile.mkdtemp(prefix='ship_alert_cfg_')
 cfg_path = os.path.join(tmp_dir, 'cfg.json')
-cfg.contacts = [c_general, c_serious]
 cfg.threshold_m = 42.5
 cfg.enabled = True
 check('配置保存成功', cfg.save(cfg_path))
 loaded = BridgeAlertConfig.load(cfg_path)
 check('阈值读回一致', approx(loaded.threshold_m, 42.5))
 check('启用状态读回一致', loaded.enabled is True)
-check('联系人读回一致', len(loaded.contacts) == 2
-      and loaded.contacts[0].name == '张三'
-      and loaded.contacts[1].min_level == '三级')
 check('等级阈值读回一致', loaded.levels == cfg.levels, str(loaded.levels))
+check('配置里没有联系人段', 'contacts' not in loaded.to_dict(),
+      str(sorted(loaded.to_dict().keys())))
 check('损坏的配置文件不会崩',
       BridgeAlertConfig.load(os.path.join(tmp_dir, 'nonexistent.json')) is not None)
 bad = os.path.join(tmp_dir, 'bad.json')

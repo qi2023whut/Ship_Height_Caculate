@@ -520,13 +520,21 @@ class MediaOpsMixin:
 
         # 精度统计也跟着换会话：上一段视频的样本不该混进这一段的统计
         try:
+            store = getattr(self.detector, 'track_store', None)
+            session_id = getattr(store, 'session_id', '') or ''
             panel = getattr(self, 'stats_panel', None)
             if panel is not None:
-                store = getattr(self.detector, 'track_store', None)
-                session_id = getattr(store, 'session_id', '') or ''
                 panel.set_session(session_id)
         except Exception as exc:
             print(f"[精度统计] 切换统计会话失败: {exc}")
+
+        # 超高预警的「本次会话」筛选同样要用当前会话号
+        try:
+            alert_panel = getattr(self, 'alert_panel', None)
+            if alert_panel is not None:
+                alert_panel.set_session(session_id)
+        except Exception as exc:
+            print(f"[预警] 切换预警会话失败: {exc}")
 
         # 清空上一个源的参数缓存，防止手动开关后恢复到旧参数
         self._extracted_params = {}

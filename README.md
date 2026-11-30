@@ -68,7 +68,7 @@ h       = |h_top − h_water|
 | UI | [UI/threads/](UI/threads/)、[UI/panels.py](UI/panels.py)、[UI/dialogs.py](UI/dialogs.py)、[UI/style.py](UI/style.py) | 视频/图片线程、结果面板、对话框；`style.py` 为 macOS Sonoma/Sequoia 设计系统（设计令牌 + 统一 QSS，界面代码零硬编码颜色） |
 | UI | [UI/progress_window.py](UI/progress_window.py) | 无边框启动进度窗 |
 | 训练 | [training/](training/)、[docs/YOLO11n模型训练操作说明.md](docs/YOLO11n模型训练操作说明.md)、[data_cfg/](data_cfg) | YOLO11 训练 / 验证 / 数据集体检（与主程序完全解耦） |
-| 测试 | [tests/](tests/README.md)、[tools/verify_measurement.py](tools/verify_measurement.py)、[tools/acceptance_test.py](tools/acceptance_test.py)、[tools/acceptance_chain.py](tools/acceptance_chain.py)、[tools/font_render_audit.py](tools/font_render_audit.py)、[tools/audit_interfaces.py](tools/audit_interfaces.py) | pytest 分层用例 + 测高链路自检（45 项）+ 企业验收套件（63 项，A~J 十组）+ 全业务链路（47 项）+ 字体渲染体检（28 项）+ 补充组件体检（57 项）+ 9 个 `verify_*` 套件（593 项）+ 第二轮需求专项（53 项）+ 第四轮需求专项（38 项）+ 第五~七轮专项（79 项）+ 第八轮专项（47 项）+ 第九轮专项（40 项）+ 第十轮专项（29 项）+ 第十一轮专项（34 项）+ 第十八轮专项（28 项，邮箱预警通知整条移除），合计 **1112 项全通过**（另 `pytest tests/` 34 项，合计 **1146 项**，**21 个计数套件**）；接口静态体检另扫 139 处 `connect()` |
+| 测试 | [tests/](tests/README.md)、[tools/verify_measurement.py](tools/verify_measurement.py)、[tools/acceptance_test.py](tools/acceptance_test.py)、[tools/acceptance_chain.py](tools/acceptance_chain.py)、[tools/font_render_audit.py](tools/font_render_audit.py)、[tools/audit_interfaces.py](tools/audit_interfaces.py) | pytest 分层用例 + 企业验收套件（63 项，A~J 十组）+ 全业务链路（47 项）+ 字体渲染体检（28 项）+ 补充组件体检（57 项）+ 9 个 `verify_*` 套件（565 项，含测高链路自检 45 项）+ 第二轮需求专项（53 项）+ 第四轮需求专项（39 项）+ 第五~七轮专项（79 项）+ 第八轮专项（47 项）+ 第九轮专项（40 项）+ 第十轮专项（29 项）+ 第十一轮专项（34 项）+ 第十八轮专项（33 项，邮箱预警通知整条移除）+ **第十九轮专项（61 项，13 条需求落地）**，合计 **1175 项全通过**（另 `pytest tests/` 34 项，合计 **1209 项**，**22 个计数套件**）；接口静态体检另扫 139 处 `connect()` |
 | 工具 | [tools/](tools/README.md) | 项目整理、AIS 时间平移、OCR 模型准备、技术文档生成 |
 | 打包 | [packaging/ShipHeight.spec](packaging/ShipHeight.spec)、[packaging/rthook_torch.py](packaging/rthook_torch.py)、[packaging/ShipHeight.iss](packaging/ShipHeight.iss) | PyInstaller 大包直拷策略 + DLL 预加载 + Inno Setup 安装包 |
 
@@ -872,6 +872,37 @@ D 界面无邮件控件且联系人表只剩三列、E 预警主流程（等级�
 回归结果：全量自动化回归 **1112 项断言 0 失败**（另 `pytest tests/` **34/34**，合计 **1146 项**，
 **21 个计数套件**）—— 原始记录 `logs/battery_round12.log`，逐条核验明细见
 [docs/验收测试报告.md](docs/验收测试报告.md) §2.18。
+（⚠️ 上面的数字是**第十八轮当时**的实测值；第十九轮之后全量基线已更新为
+**1175 项断言 / 22 个计数套件**，见 §3.28。本节的 `verify_round12_acceptance.py`
+也因第十九轮"删预警联系人"改写为 **33 项断言**。）
+
+---
+
+### 3.28 第十九轮调整（2026-11-30）：13 条需求落地（删联系人 / 放宽选项栏 / 修高度箭头 / 三值一行 / 数据搬进项目 / 光流水线 / 视频角点 / 去雾确认 / 按钮提示 / 角点数量 / 超高事件检索 / 检测时间字段）
+
+> 📌 **轮次说明**：本轮对应用户一次性提出的 **13 条需求**（清单见
+> [docs/整理说明.md](docs/整理说明.md) §二十八）。
+> 载体 `tools/verify_round13_acceptance.py`（**61 项断言，0 失败**）。
+> **范围**：横跨"功能瘦身 / 界面观感 / 算法口径 / 数据模型 / 检索追溯"五类。
+
+| # | 需求 | 落地要点 | 关键文件 |
+|---|---|---|---|
+| 1 | 超限预警删除「预警联系人」 | `AlertContact` 数据类、`BridgeAlertConfig.contacts`、`should_notify`、`OverHeightEvent.notified` 与数据库 `notified` 列**整体删除**（含 SQLite 重建迁移）；旧配置里的 `contacts` 段读取时忽略 | `Core/alerting/`、`UI/panels_alert.py`、`Core/database/manager.py` |
+| 2 | 顶部功能选项栏放宽 | 右侧最小宽度 520→620 px、分割比例 45/55→42/58、页签内边距 16→12 px；页签条显式 `setExpanding(True)` + `ElideNone` + 关闭滚动箭头，杜绝省略号 | `UI/mixins/ui_builders.py`、`UI/style.py` |
+| 3 | 白色高度指示线不显示 | 根因是"纯白 1 px 且无压边"，在亮船壳上等于隐形 → 改为**深色压边 + 白色主线两遍绘制**（与检测框 `draw_box_with_halo` 同策略）；并解除 `ship.height > 0` 的绘制门槛、手动画框链路补上 `show_height_dimension` 判断 | `Core/measurement/drawing.py` |
+| 4 | 检测结果每行放 3 个数值 | `_ship_card_html` 由 4 列表格改为 **6 列**（标签+值 ×3），「检测框」「改正量」的值跨列；值单元格允许换行、不加 `nowrap` | `UI/mixins/result_ops.py` |
+| 5 | 用户数据不再默认存 C 盘 | `get_user_data_root()` 由 `%APPDATA%\ShipHeight` 改为 `<项目根>/DataBase/user/`；新增一次性迁移 `migrate_legacy_user_data()`，启动时把旧的 `preferences.json` / `bridge_alert_config.json` 搬过来并提示 | `Core/utils/app_paths.py`、`Core/main/main.py` |
+| 6 | 水线检测改用光流法 | 新增 `detect_waterline_by_flow`：ROI 外扩上下文上算稠密 Farneback 流场 → 扣除全局相机垂直运动 → 按行取残差 `vy` 的 IQR 判"船体相干 / 水面湍动" → 阈值 `max(k·base, rel·water_level, floor)` 下**首个**湍动行即水线并做亚像素插值；图片模式回退密度塌陷法，结果里 `info['method']` 标注 `optical_flow` / `density_collapse`；LK/Farneback 单选接线到 `edge_extractor.set_method()`（此前是死代码） | `Core/waterline/optical_flow.py`、`Core/measurement/detector.py` |
+| 7 & 11 | 视频链路检不出 / 不显示角点 | ① 远景参考帧 ORB 特征不足（船框 ±40 px 内点太少）时，**仅自动锁定的远景帧**降级为"整帧 − 文字掩码"重检（手动参考图不降级）；② 匹配点缓存进 `corrector.last_match_points`，检测器经 `_draw_options_with_matches()` 传给绘图层，**当前帧**上标出与参考图 PiP 一一对应的角点；③ 新增「显示姿态角点」复选框 | `Core/correction/attitude.py`、`Core/measurement/detector.py`、`Core/measurement/drawing.py`、`UI/mixins/ui_builders.py` |
+| 8 | 去雾算法确认 | **是标准暗通道先验（DCP，He et al. CVPR'09）**，详见下方"问答" | `Core/enhancement/image_enhancement.py` |
+| 9 | 综合测量按钮旁加提示 | 按钮下方加说明："图片检测专用：先选图 → 填好距离 → 点本按钮出高度；视频为逐帧自动测量，无需点此按钮。"；并修掉视频模式误拿旧图片路径重跑检测的 bug | `UI/mixins/ui_builders.py`、`UI/mixins/ais_ops.py` |
+| 10 | 多少个角点够用 | `min_matches = 20` 是硬门槛，实测远景参考帧 882 个特征点、纯 crossCheck 282 对 → 三段式过滤后 22 对可用；详见下方"问答" | `Core/correction/attitude.py` |
+| 12 | 超高事件检索逻辑修正 | 内存中的未落库事件**也要过筛**；"共 N 条"改用 `count_over_height_events()` 真实计数；新增 `source_type`（图片/视频）与 `session_id`（本次会话）筛选；去重键加强为 `session_id\|event_time\|mmsi\|height\|frame_index`；补 `session` / `ack` 索引 | `UI/panels_alert.py`、`Core/database/manager.py` |
+| 13 | 新增「检测时间」字段 | 新增 `detected_at`（= 执行检测的那一刻，`datetime.now()`），与 OSD 的 `event_time` / `timestamp` 语义分离，写入 `metric_samples` / `tracks` / `over_height_events` 三张表；并把航迹唯一键从 `track_uid` 改成 **`(track_uid, session_id)`**（否则第二次检测同一条船会**覆盖**第一次的航迹行） | `Core/database/manager.py`、`UI/panels_stats.py` |
+
+**回归结果**：全量自动化回归 **1175 项断言 0 失败**（另 `pytest tests/` **34/34**，合计 **1209 项**，
+**22 个计数套件**）—— 原始记录 `logs/battery_round19.log`，逐条核验明细见
+[docs/验收测试报告.md](docs/验收测试报告.md) §2.19。
 
 ---
 

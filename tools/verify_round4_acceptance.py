@@ -206,8 +206,7 @@ section('需求4：超高事件记录的等级选择与用户等级同步')
 
 def _req4():
     from PyQt5.QtWidgets import QApplication
-    from Core.alerting.config import (AlertContact, BridgeAlertConfig,
-                                      level_rank)
+    from Core.alerting.config import (BridgeAlertConfig, level_rank)
     from UI.panels_alert import AlertPanel
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -216,33 +215,32 @@ def _req4():
     panel.config = BridgeAlertConfig()
     panel.config.levels = {'一级': 25.0, '二级': 28.0, '三级': 30.0}
     panel.config.level_mode = 'absolute'
-    panel.config.contacts = [AlertContact(name='值班员', phone='13800000000',
-                                          min_level='三级')]
-    panel._load_contacts_to_table()
     panel._refresh_level_choices()
 
     items = lambda c: [c.itemText(i) for i in range(c.count())]
-    contact_combo = panel.contact_table.cellWidget(0, 2)
 
+    # 第十九轮起"预警联系人"整套功能已删除，
+    # 这里只验**筛选用**的等级下拉与当前等级表保持一致。
     check('需求4：筛选下拉里有「全部」+ 三个等级',
           items(panel.filter_level) == ['全部', '一级', '二级', '三级'],
           str(items(panel.filter_level)))
-    check('需求4：联系人关注等级下拉与当前等级一致',
-          items(contact_combo) == ['一级', '二级', '三级'],
-          str(items(contact_combo)))
+    check('需求4：预警联系人功能已彻底移除（无联系人表）',
+          not hasattr(panel, 'contact_table')
+          and not hasattr(panel, 'contact_group')
+          and not hasattr(panel, '_load_contacts_to_table'))
 
     # 新建第四级 → 同步出现
     panel.config.levels['四级'] = 32.0
     panel._refresh_level_choices()
     check('需求4：新建第四级后下拉同步出现四级',
-          '四级' in items(panel.filter_level) and '四级' in items(contact_combo),
+          '四级' in items(panel.filter_level),
           str(items(panel.filter_level)))
 
     # 删掉一级 → 同步消失
     del panel.config.levels['一级']
     panel._refresh_level_choices()
     check('需求4：删掉一级后下拉同步删除该选项',
-          '一级' not in items(panel.filter_level) and '一级' not in items(contact_combo),
+          '一级' not in items(panel.filter_level),
           str(items(panel.filter_level)))
 
     # 自建等级名（"五级"）也要能排序、比大小
@@ -334,10 +332,17 @@ def _req6():
 
     src = open(os.path.join(ROOT, 'UI', 'mixins', 'result_ops.py'),
                encoding='utf-8').read()
-    body = src.split('def update_ships_info', 1)[1][:8000]
+    # 第十九轮起结果卡片改成 6 列（每行三个数值），
+    # 构造代码搬到了独立的 _ship_card_html 里，
+    # 因此这里按**卡片构造函数**取源码，而不是按行号偏移截断。
+    card_src = src.split('def _ship_card_html', 1)[1][:12000]
     # 值单元格不能再有 white-space: nowrap（它会把文档最小宽度撑大）
+    value_def = card_src.split('value_cell = ', 1)[1].split(')', 1)[0]
     check('需求6：结果文本不再用 nowrap 强制不换行',
-          'white-space: nowrap' not in body or 'label_cell' in body)
+          'nowrap' not in value_def, value_def.strip()[:120])
+    # 标签列可以保留 nowrap（"检测框""测量高度"这些短标签不换行更好读）
+    check('需求6：标签列仍保留 nowrap（不换行）',
+          'nowrap' in card_src.split('label_cell = ', 1)[1].split(')', 1)[0])
 
     ships = [ShipDetectionResult(bbox=(511, 411, 1178, 586), confidence=0.95,
                                  height=12.34, y_water=586, y_top=411,

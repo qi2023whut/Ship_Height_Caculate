@@ -333,12 +333,12 @@ class AccuracyStatsPanel(QWidget):
         batch_row.addStretch()
         table_layout.addLayout(batch_row)
 
-        self.table = QTableWidget(0, 12)
+        self.table = QTableWidget(0, 13)
         self.table.setHorizontalHeaderLabels([
             '时间', '航迹', '改正前(m)', '改正后(m)', '参考真值(m)',
             '改正前参考(m)',
             '改正前相对误差', '改正后相对误差', '抖动(m)', '距离(m)',
-            '置信度', '改正',
+            '置信度', '改正', '检测时间',
         ])
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -511,6 +511,7 @@ class AccuracyStatsPanel(QWidget):
                     source_type: str = 'image',
                     source_path: str = '',
                     timestamp: str = '',
+                    detected_at: str = '',
                     frame_index: int = 0,
                     track_uid: str = '',
                     reference_height: float = 0.0,
@@ -533,6 +534,7 @@ class AccuracyStatsPanel(QWidget):
         sample = build_sample(
             ship,
             session_id=session_id or self._session_id,
+            detected_at=detected_at,
             source_type=source_type,
             source_path=source_path,
             timestamp=timestamp,
@@ -782,6 +784,7 @@ class AccuracyStatsPanel(QWidget):
                     f'{float(s.get("distance") or 0):.0f}',
                     f'{float(s.get("confidence") or 0):.0%}',
                     '是' if int(s.get('error_correction') or 0) else '否',
+                    str(s.get('detected_at') or '--'),
                 ]
                 # 数值列的排序键（按数字排，而不是按显示文本排）
                 sort_keys = [
@@ -797,6 +800,7 @@ class AccuracyStatsPanel(QWidget):
                     float(s.get('distance') or 0),
                     float(s.get('confidence') or 0),
                     int(s.get('error_correction') or 0),
+                    str(s.get('detected_at') or ''),
                 ]
                 for col, text in enumerate(values):
                     item = SortableTableItem(text, sort_keys[col])

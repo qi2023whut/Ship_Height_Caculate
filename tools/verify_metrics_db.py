@@ -135,7 +135,8 @@ def main():
         with sqlite3.connect(db_path) as conn:
             cols = [r[1] for r in conn.execute("PRAGMA table_info(metric_samples)")]
         expected_cols = [
-            'id', 'session_id', 'source_type', 'source_path', 'track_uid',
+            'id', 'session_id', 'detected_at', 'source_type', 'source_path',
+            'track_uid',
             'track_id', 'timestamp', 'frame_index', 'raw_height',
             'corrected_height', 'reference_height', 'raw_reference_height',
             'distance', 'confidence',

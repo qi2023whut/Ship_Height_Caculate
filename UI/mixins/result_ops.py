@@ -567,12 +567,28 @@ class ResultOpsMixin:
             # 对操作员没有意义，不再拼进这一行。
             seg_detail = " · ".join(parts)
 
+        # 水线检测方法（视频走光流法，图片走密度塌陷法）
+        #
+        # 两种方法**不等价**，界面必须写清楚用的是哪一种，
+        # 否则用户看到"视频里能测高、图片里测不准"时会以为是随机波动。
+        edge_info = getattr(ship, 'edge_info', None) or {}
+        wl_method = str(edge_info.get('waterline_method') or '')
+        wl_method_text = {'optical_flow': '光流法',
+                           'density_collapse': '密度塌陷法'}.get(wl_method, '--')
+        wl_conf = edge_info.get('waterline_confidence')
+        try:
+            wl_conf_text = (f'{float(wl_conf):.0%}'
+                            if wl_conf is not None else '--')
+        except (TypeError, ValueError):
+            wl_conf_text = '--'
+
         # 富文本里的字号也要跟缩放走 —— 否则缩到 150% 时卡片标题
         # 仍是 13px（周围控件都变大了），视觉上就是"字体出格"。
         fs_body_html = font_px('font_body')
         fs_caption_html = font_px('font_caption')
 
         # 表格样式：
+        # · 6 列 = 3 组「标签 + 值」，每行放三个数值（交付需求）；
         # · 不再 white-space: nowrap —— 长文本改成换行显示，
         #   卡片宽一点窄一点都不会横向溢出（原来要左右滑动才看得全）；
         # · border-spacing 设成 0，改用单元格内边距控制间距，
@@ -616,12 +632,8 @@ class ResultOpsMixin:
                           border-spacing: 0; font-size: {fs_caption_html}px;
                           color: {T['text']}; margin-top: 8px;' cellpadding='0'>
                 <tr>
-                    <td style='{label_cell}'>检测框</td>
-                    <td style='{value_cell}'>({x1}, {y1}) → ({x2}, {y2})</td>
                     <td style='{label_cell}'>像素高度</td>
                     <td style='{value_cell}'>{pixel_height} px</td>
-                </tr>
-                <tr>
                     <td style='{label_cell}'>原始高度</td>
                     <td style='{value_cell}'>{raw_height_text}</td>
                     <td style='{label_cell}'>测量高度</td>
@@ -630,10 +642,6 @@ class ResultOpsMixin:
                 <tr>
                     <td style='{label_cell}'>距离</td>
                     <td style='{value_cell}'>{distance_text}</td>
-                    <td style='{label_cell}'>改正量</td>
-                    <td style='{value_cell}'>{correction_text}</td>
-                </tr>
-                <tr>
                     <td style='{label_cell}'>{'MMSI' if mmsi else '航迹'}</td>
                     <td style='{value_cell}'><span style='color: {track_color};
                             font-weight: 600;'>{track_value}</span></td>
@@ -641,17 +649,27 @@ class ResultOpsMixin:
                     <td style='{value_cell}'>{smooth_text}</td>
                 </tr>
                 <tr>
+                    <td style='{label_cell}'>检测框</td>
+                    <td style='{value_cell}' colspan='5'>({x1}, {y1}) → ({x2}, {y2})</td>
+                </tr>
+                <tr>
+                    <td style='{label_cell}'>改正量</td>
+                    <td style='{value_cell}' colspan='3'>{correction_text}</td>
                     <td style='{label_cell}'>分割精化 Δh</td>
                     <td style='{value_cell}'>{seg_text_short}</td>
-                    <td style='{cell}'></td>
-                    <td style='{cell}'></td>
+                </tr>
+                <tr>
+                    <td style='{label_cell}'>水线方法</td>
+                    <td style='{value_cell}' colspan='3'>{wl_method_text}</td>
+                    <td style='{label_cell}'>水线置信度</td>
+                    <td style='{value_cell}'>{wl_conf_text}</td>
                 </tr>
 """
 
         if seg_detail:
             html += f"""
                 <tr>
-                    <td style='{cell}' colspan='4'>{seg_detail}</td>
+                    <td style='{cell}' colspan='6'>{seg_detail}</td>
                 </tr>
 """
 
@@ -660,7 +678,7 @@ class ResultOpsMixin:
             html += f"""
                 <tr>
                     <td style='{label_cell}'>来源</td>
-                    <td style='{value_cell}' colspan='3'>
+                    <td style='{value_cell}' colspan='5'>
                         <span style='color: {T['warning']};'>手动检测框内检测（补充检测，不计入正式测量记录）</span>
                     </td>
                 </tr>
@@ -891,6 +909,10 @@ class ResultOpsMixin:
             if not timestamp:
                 timestamp = QDateTime.currentDateTime().toString('yyyy-MM-dd hh:mm:ss')
 
+            # detected_at = **本次检测发生**的时刻，与画面上的 OSD 时间无关。
+            # 同一段视频被反复检测时，靠这一列就能逐条区分。
+            detected_at = QDateTime.currentDateTime().toString('yyyy-MM-dd HH:mm:ss')
+
             use_correction = bool(getattr(self.detector, 'use_error_correction', False))
             frame_index = int(getattr(self.detector, '_frame_index', 0) or 0)
 
@@ -912,6 +934,7 @@ class ResultOpsMixin:
                         source_type=source_type,
                         source_path=source_path,
                         timestamp=timestamp,
+                        detected_at=detected_at,
                         frame_index=frame_index,
                         track_uid=track_uid,
                         error_correction=use_correction,
