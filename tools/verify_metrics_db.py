@@ -143,6 +143,10 @@ def main():
             'abs_error', 'rel_error', 'raw_abs_error', 'raw_rel_error',
             'jitter', 'raw_jitter', 'e1_edge', 'e2_attitude',
             'e_total', 'correction_ratio', 'meters_per_pixel', 'pixel_height',
+            # 第二十二轮：改正前/改正后的**像素口径**及其误差
+            'raw_pixel_height', 'pixel_reference_height',
+            'raw_pixel_reference_height', 'pixel_abs_error',
+            'pixel_rel_error', 'raw_pixel_abs_error', 'raw_pixel_rel_error',
             'error_correction', 'image_path', 'video_path', 'notes',
         ]
         check("建表：列名与 schema 完全一致", cols == expected_cols,

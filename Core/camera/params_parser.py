@@ -21,7 +21,6 @@
 * 内参 K = [[f_x, 0, c_x], [0, f_y, c_y], [0, 0, 1]]，主点为 (c_x, c_y)，
   X 方向对应图像列 u，Y 方向对应图像行 v。
 """
-import cv2
 import math
 import numpy as np
 from scipy.spatial.transform import Rotation as R
@@ -61,49 +60,6 @@ import warnings
 #: 视场角轴向、传感器宽度缺省值、换算公式统一放在 ``Core/utils/fov.py``，
 #: OCR 侧与相机侧共用同一份实现，避免两条链路口径跑偏。
 
-
-class CameraCalibrationChecker:
-    """相机标定检查器"""
-
-    @staticmethod
-    def check_focal_length_accuracy(params: Dict) -> float:
-        """检查焦距计算的准确性"""
-        f_from_fov = params.get('f_mm')
-        f_y = params.get('f_y')
-        W_sensor = params.get('W_sensor', 0)
-        W_img = params.get('W_img', 1)
-
-        if f_from_fov is None or f_y is None or f_y <= 0 or W_sensor <= 0:
-            return 0.0
-
-        f_from_ratio = (f_y * W_sensor) / W_img
-        if f_from_fov <= 0:
-            return 0.0
-
-        relative_error = abs(f_from_fov - f_from_ratio) / f_from_fov
-        confidence = max(0, 1 - relative_error * 5)
-        return confidence
-
-    @staticmethod
-    def check_principal_point_accuracy(img: np.ndarray, params: Dict) -> float:
-        """通过图像分析检查光心位置的准确性"""
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        edges = cv2.Canny(gray, 50, 150)
-
-        M = cv2.moments(edges)
-        if M['m00'] == 0:
-            return 0.5
-
-        centroid_x = M['m10'] / M['m00']
-        centroid_y = M['m01'] / M['m00']
-
-        distance = np.sqrt((centroid_x - params.get('c_x', 0))**2 +
-                          (centroid_y - params.get('c_y', 0))**2)
-
-        max_distance = min(img.shape[0], img.shape[1]) / 4
-        confidence = max(0, 1 - distance / max_distance)
-
-        return confidence
 
 class CameraParameterValidator:
     """相机参数验证器"""

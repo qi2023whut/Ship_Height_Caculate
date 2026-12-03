@@ -29,6 +29,14 @@ class ShipDetectionResult:
     y_top: int                        # 船顶y坐标
     used_distance: float             # 使用的距离（米）
     raw_height: float = 0.0          # 原始水上高度（米，改正前）
+    raw_pixel_height: float = 0.0    # 原始检测框所占像素高度（改正前的像素口径）
+    pixel_height: float = 0.0        # 精化后（上下边缘之差）的像素高度
+    # 透视交叉校验（第二十八轮需求7）：
+    #   ray_model_height           —— 逐点射线模型算出的高度（米，诊断用）
+    #   perspective_deviation_pct  —— 射线模型与交付口径（h·d/f）的相对偏差（%）
+    # 交付高度仍然是 h·d/f（交底书 E2），这两个字段只用于核对。
+    ray_model_height: float = 0.0
+    perspective_deviation_pct: float = 0.0
     edge_info: Optional[Dict] = None  # 边缘信息
     error_analysis: Optional[Dict] = None  # 误差分析
     class_name: str = "ship"          # 类别名称

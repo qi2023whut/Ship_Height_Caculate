@@ -82,24 +82,6 @@ def _make_samples(n_tracks: int = 12, per_track: int = 3,
     return samples
 
 
-def _owner_axes(fig):
-    """Text → 所属坐标轴的映射
-
-    matplotlib 的刻度标签 ``.axes`` 属性是 None，只能从坐标轴的子对象里反查；
-    刻度标签挂在 Axis 下，Axis 又挂在坐标轴下，所以要递归往下找。
-    """
-    owners = {}
-
-    def walk(artist, ax):
-        for child in artist.get_children():
-            owners[id(child)] = ax
-            walk(child, ax)
-
-    for ax in fig.axes:
-        walk(ax, ax)
-    return owners
-
-
 def _tick_labels(fig):
     """刻度标签 → (所属 Tick, 数据位置, 视图区间)
 
@@ -276,11 +258,11 @@ def main() -> int:
                     app.processEvents()
                 tag = f'scale={sc} [{title}/{wname} ' \
                       f'cols={panel._chart_cols} ' \
-                      f'cw={panel.canvas_height.width()}]'
-                coverage.append(f'{tag} 画布宽={panel.canvas_height.width()}px '
+                      f'cw={panel.canvas_live.width()}]'
+                coverage.append(f'{tag} 画布宽={panel.canvas_live.width()}px '
                                 f'列数={panel._chart_cols}')
-                for key in ('canvas_height', 'canvas_error', 'canvas_hist',
-                            'canvas_track', 'canvas_live'):
+                for key in ('canvas_live', 'canvas_pixel', 'canvas_error',
+                            'canvas_hist'):
                     holder = getattr(panel, key, None)
                     fig = getattr(holder, '_figure', None)
                     if fig is None:

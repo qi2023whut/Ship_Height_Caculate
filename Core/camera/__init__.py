@@ -6,7 +6,6 @@
     camera/params_parser.py
 """
 from .params_parser import (  # noqa: F401
-    CameraCalibrationChecker,
     CameraParameterValidator,
     DEFAULT_SENSOR_WIDTH_MM,
     FOV_AXIS_DIAGONAL,
@@ -23,7 +22,6 @@ from .params_parser import (  # noqa: F401
 )
 
 __all__ = [
-    "CameraCalibrationChecker",
     "CameraParameterValidator",
     "DEFAULT_SENSOR_WIDTH_MM",
     "FOV_AXIS_DIAGONAL",

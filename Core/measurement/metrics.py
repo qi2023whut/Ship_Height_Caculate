@@ -40,6 +40,12 @@ JITTER_WINDOW = 10
 #: 相对误差的合格线（|相对误差| ≤ 该值判为合格）
 REL_ERROR_PASS = 0.05          # 5%
 
+#: "高一致度"阈值（第二十八轮需求2）
+#:
+#: 用户要求统计"相对误差在 1% 内的样本占**总检测数**的百分比"，
+#: 改正前 / 改正后各算一套，并显示出来。
+REL_ERROR_WITHIN = 0.01        # 1%
+
 #: 抖动合格线（米）
 JITTER_PASS = 0.30             # 0.3 m
 
@@ -86,7 +92,22 @@ class MetricSample:
     e_total: Optional[float] = None
     correction_ratio: Optional[float] = None
     meters_per_pixel: Optional[float] = None
-    pixel_height: Optional[float] = None
+
+    # ---- 像素口径（第二十二轮新增）----
+    #
+    # 高度是"像素数 × d/f"换算出来的，误差既可能来自**换算**（米制），
+    # 也可能来自**像素本身**（船框框歪了、分割把船顶切掉了）。
+    # 只看米制误差会把"像素量本身就不稳定"这件事盖掉，
+    # 因此这里把像素口径单独记一套：改正前 = 检测框像素高度，
+    # 改正后 = 精化后上下边缘之差的像素高度。
+    pixel_height: Optional[float] = None          # 改正后（精化后）像素高度
+    raw_pixel_height: Optional[float] = None       # 改正前（检测框）像素高度
+    pixel_reference_height: Optional[float] = None      # 改正后口径的参考像素值
+    raw_pixel_reference_height: Optional[float] = None   # 改正前口径的参考像素值
+    pixel_abs_error: Optional[float] = None
+    pixel_rel_error: Optional[float] = None
+    raw_pixel_abs_error: Optional[float] = None
+    raw_pixel_rel_error: Optional[float] = None
 
     error_correction: int = 0           # 该样本是否开启了误差改正
     image_path: str = ""
@@ -122,6 +143,13 @@ class MetricSample:
             'correction_ratio': self.correction_ratio,
             'meters_per_pixel': self.meters_per_pixel,
             'pixel_height': self.pixel_height,
+            'raw_pixel_height': self.raw_pixel_height,
+            'pixel_reference_height': self.pixel_reference_height,
+            'raw_pixel_reference_height': self.raw_pixel_reference_height,
+            'pixel_abs_error': self.pixel_abs_error,
+            'pixel_rel_error': self.pixel_rel_error,
+            'raw_pixel_abs_error': self.raw_pixel_abs_error,
+            'raw_pixel_rel_error': self.raw_pixel_rel_error,
             'error_correction': int(self.error_correction),
             'image_path': self.image_path,
             'video_path': self.video_path,
@@ -139,6 +167,8 @@ def build_sample(ship: Any,
                  track_uid: str = "",
                  reference_height: float = 0.0,
                  raw_reference_height: float = 0.0,
+                 pixel_reference_height: float = 0.0,
+                 raw_pixel_reference_height: float = 0.0,
                  error_correction: bool = False,
                  jitter: Optional[float] = None,
                  raw_jitter: Optional[float] = None) -> MetricSample:
@@ -150,6 +180,8 @@ def build_sample(ship: Any,
     :param reference_height: **改正后口径**的参考值（0 / None 表示没有）
     :param raw_reference_height: **改正前口径**的参考值；
         0 表示与 ``reference_height`` 相同（手工填一个真值的情形）
+    :param pixel_reference_height: **改正后口径**的参考像素值
+    :param raw_pixel_reference_height: **改正前口径**的参考像素值
     :param error_correction: 本次测量是否开启了误差改正
     :param jitter: 时序抖动（由 :class:`MetricsCollector` 给出）
     """
@@ -166,6 +198,36 @@ def build_sample(ship: Any,
 
     raw = float(getattr(ship, 'raw_height', 0.0) or 0.0)
     corrected = float(getattr(ship, 'height', 0.0) or 0.0)
+
+    # 像素口径：改正前 = 检测框像素高度，改正后 = 精化后像素高度。
+    # 优先取检测结果上的专有字段；老数据（字段为 0）回落到
+    # 误差分析 / 分割信息里的对应量。
+    raw_pixel = getattr(ship, 'raw_pixel_height', None)
+    if not raw_pixel:
+        raw_pixel = _f('pixel_height_bbox')
+        if not raw_pixel:
+            seg_info = getattr(ship, 'segmentation_info', None) or {}
+            raw_pixel = seg_info.get('bbox_height')
+    final_pixel = getattr(ship, 'pixel_height', None)
+    if not final_pixel:
+        final_pixel = _f('pixel_height')
+        if not final_pixel:
+            seg_info = getattr(ship, 'segmentation_info', None) or {}
+            final_pixel = seg_info.get('pixel_height')
+    # 姿态改正是米制量，折算回像素后并进"改正后像素高度"，
+    # 这样像素口径与米制口径对应的是**同一个**改正后结果。
+    e2_px = _f('e2_attitude_px')
+    if final_pixel is not None and e2_px:
+        try:
+            final_pixel = float(final_pixel) + e2_px
+        except (TypeError, ValueError):
+            pass
+
+    def _px(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
 
     sample = MetricSample(
         session_id=session_id or '',
@@ -189,7 +251,10 @@ def build_sample(ship: Any,
         e_total=_f('e_total'),
         correction_ratio=_f('correction_ratio'),
         meters_per_pixel=_f('meters_per_pixel'),
-        pixel_height=_f('pixel_height'),
+        pixel_height=_px(final_pixel),
+        raw_pixel_height=_px(raw_pixel),
+        pixel_reference_height=_px(pixel_reference_height) or None,
+        raw_pixel_reference_height=_px(raw_pixel_reference_height) or None,
         error_correction=1 if error_correction else 0,
     )
 
@@ -207,6 +272,17 @@ def build_sample(ship: Any,
     if raw_ref and raw_ref > 0 and raw > 0:
         sample.raw_abs_error = raw - raw_ref
         sample.raw_rel_error = (raw - raw_ref) / raw_ref
+
+    # 像素口径同理：改正前后各用各的参考像素值
+    px_ref = sample.pixel_reference_height
+    raw_px_ref = sample.raw_pixel_reference_height or px_ref
+    if px_ref and px_ref > 0 and sample.pixel_height:
+        sample.pixel_abs_error = sample.pixel_height - px_ref
+        sample.pixel_rel_error = (sample.pixel_height - px_ref) / px_ref
+    if raw_px_ref and raw_px_ref > 0 and sample.raw_pixel_height:
+        sample.raw_pixel_abs_error = sample.raw_pixel_height - raw_px_ref
+        sample.raw_pixel_rel_error = ((sample.raw_pixel_height - raw_px_ref)
+                                      / raw_px_ref)
 
     return sample
 
@@ -301,6 +377,16 @@ class AccuracySummary:
     # 精密度（不需要真值）
     mean_jitter: Optional[float] = None         # 改正后抖动 (m)
     mean_raw_jitter: Optional[float] = None     # 改正前抖动 (m)
+
+    # ---- 高一致度占比（第二十八轮需求2）--------------------------
+    #
+    # "相对误差在 1% 内的样本数 ÷ **总检测数**"。
+    # 分母是样本总数（总检测数），不是"有参考值的样本数" ——
+    # 用户问的就是"这些测量里有多少测得准"，用总检测数作分母才说得通。
+    within_count: int = 0               # 改正后：|相对误差| ≤ 1% 的样本数
+    within_rate: Optional[float] = None  # 改正后：占**总检测数**的百分比
+    raw_within_count: int = 0           # 改正前：|相对误差| ≤ 1% 的样本数
+    raw_within_rate: Optional[float] = None  # 改正前：占总检测数的百分比
 
     # 其它
     mean_raw_height: Optional[float] = None
@@ -467,7 +553,108 @@ def summarize(samples: Sequence[Any]) -> AccuracySummary:
     else:
         summary._pass_rate = None
 
+    # ---- 高一致度占比（|相对误差| ≤ 1% 占**总检测数**的百分比）----
+    share = within_tolerance_share(samples)
+    summary.within_count = int(share['corrected_count'])
+    summary.within_rate = share['corrected_rate']
+    summary.raw_within_count = int(share['raw_count'])
+    summary.raw_within_rate = share['raw_rate']
+
     return summary
+
+
+def within_tolerance_share(samples: Sequence[Any],
+                            threshold: float = REL_ERROR_WITHIN,
+                            total: Optional[int] = None) -> Dict[str, Any]:
+    """
+    统计"相对误差在阈值内"的样本数与占比（第二十八轮需求2）
+
+    口径（与用户要求一致）：
+
+    * 分子 = |相对误差| ≤ ``threshold`` 的样本数（改正前 / 改正后各一套）；
+    * 分母 = **总检测数**（样本总数），不是"有参考值的样本数"。
+
+    没有参考值（因而没有任何相对误差）时，占比返回 ``None`` ——
+    界面据此显示"--（需要参考真值）"，而不是报一个误导性的 0%。
+
+    :param samples: 样本（dataclass 或 dict）
+    :param threshold: 阈值（默认 1%）
+    :param total: 分母（默认用样本总数）
+    :return: ``{'total', 'corrected_count', 'corrected_rate',
+                'raw_count', 'raw_rate', 'has_reference'}``
+    """
+    n = int(total) if total is not None else len(samples)
+    rel = _values(samples, 'rel_error')
+    raw_rel = _values(samples, 'raw_rel_error')
+    corrected_count = sum(1 for v in rel if abs(v) <= threshold)
+    raw_count = sum(1 for v in raw_rel if abs(v) <= threshold)
+    return {
+        'total': n,
+        'corrected_count': corrected_count,
+        'corrected_rate': (corrected_count / n * 100.0) if (n > 0 and rel) else None,
+        'raw_count': raw_count,
+        'raw_rate': (raw_count / n * 100.0) if (n > 0 and raw_rel) else None,
+        'has_reference': bool(rel or raw_rel),
+    }
+
+
+def preview_within_tolerance_share(samples: Sequence[Any],
+                                   count: int = 10,
+                                   threshold: float = REL_ERROR_WITHIN
+                                   ) -> Dict[str, Any]:
+    """
+    **只读预览**：样本还没有参考值时，用"前 N 次测量的平均值"当临时参考值，
+    算出高一致度占比（|相对误差| ≤ ``threshold`` 占总检测数的百分比）。
+
+    与 :meth:`RandomErrorCorrector` 无关、也**不写数据库** ——
+    只是让"1% 内占比"在用户还没点「统计」之前也能看到，
+    点「统计」之后界面改用真正写回样本的参考值（口径一致、结果相同）。
+
+    改正前 / 改正后**各用各的参考值**（与「统计」按钮的口径相同）：
+    改正前用"改正前 N 点平均值"，改正后用"改正后 N 点平均值"。
+
+    :param samples: 样本
+    :param count: 取前 N 次（默认 10，与界面默认值一致）
+    :param threshold: 阈值（默认 1%）
+    :return: 与 :func:`within_tolerance_share` 同构的字典
+    """
+    pool = list(samples)[:max(1, int(count))]
+    corrected = [float(v) for v in _values(pool, 'corrected_height') if v > 0]
+    raw = [float(v) for v in _values(pool, 'raw_height') if v > 0]
+    if not corrected and not raw:
+        return within_tolerance_share(samples, threshold)
+
+    ref = (sum(corrected) / len(corrected)) if corrected else 0.0
+    raw_ref = (sum(raw) / len(raw)) if raw else ref
+
+    n = len(samples)
+    corrected_ok = 0
+    raw_ok = 0
+    has_corrected = False
+    has_raw = False
+    for s in samples:
+        c = _values([s], 'corrected_height')
+        r = _values([s], 'raw_height')
+        if c and ref > 0:
+            has_corrected = True
+            if abs((c[0] - ref) / ref) <= threshold:
+                corrected_ok += 1
+        if r and raw_ref > 0:
+            has_raw = True
+            if abs((r[0] - raw_ref) / raw_ref) <= threshold:
+                raw_ok += 1
+
+    return {
+        'total': n,
+        'corrected_count': corrected_ok,
+        'corrected_rate': (corrected_ok / n * 100.0) if (n > 0 and has_corrected) else None,
+        'raw_count': raw_ok,
+        'raw_rate': (raw_ok / n * 100.0) if (n > 0 and has_raw) else None,
+        'has_reference': bool(has_corrected or has_raw),
+        'temporary': True,
+        'reference': ref,
+        'raw_reference': raw_ref,
+    }
 
 
 def group_by_track(samples: Sequence[Any]) -> List[Dict[str, Any]]:

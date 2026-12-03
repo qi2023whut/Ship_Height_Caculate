@@ -35,8 +35,10 @@ from ..correction import HeightErrorCorrector
 from ..enhancement.image_enhancement import ImageEnhancer
 from ..segmentation import ShipSegmenter
 from ..tracking import ShipTracker, TrackStatus
+from ..tracking.signal_filters import MedianWindowFilter
 from ..waterline.optical_flow import ShipEdgeExtractor
 from .drawing import default_draw_options, draw_results
+from .edge_gate import EdgeStabilityGate
 from .geometry import PinholeHeightModel
 from .types import ShipDetectionResult
 
@@ -99,6 +101,11 @@ class ShipDetector:
     #: 加载失败可能是瞬时故障（文件被占用、内存紧张），
     #: 冷却结束后允许再试一次，避免一次偶发失败就整个会话都放弃分割。
     SEGMENTER_RETRY_COOLDOWN: float = 20.0
+
+    #: 距离平滑窗口的**唯一**键（第三十一轮）。
+    #: 距离来源（AIS / OCR / 手动 / 固定值）会逐帧翻转，
+    #: 按来源分路会让每条路的窗口几乎都是冷的，"平滑"形同虚设。
+    DISTANCE_FILTER_KEY: str = 'distance'
 
     # ------------------------------------------------------------------
     def __init__(self,
@@ -195,7 +202,49 @@ class ShipDetector:
         self.height_corrector = HeightErrorCorrector() if use_error_correction else None
         self.edge_extractor = ShipEdgeExtractor(use_optical_flow=use_optical_flow)
         self.edge_extractor.set_shared_model(self.model)  # 共享YOLO模型避免重复加载
+        # 第二十七轮（需求4）：水线搜索 ROI 的扩展量 = 「边缘 ROI 扩展」
+        # （默认 12 px）—— 检测框底边上下各扩展同样的数值。
+        self.edge_extractor.set_waterline_roi_expand(
+            self.seg_edge_roi_expand_px)
+        # ── 时序稳定性闸门（第二十六轮新增）────────────────────────────
+        #
+        # 三组对照实验的共同结论：问题不在"某个算法的精度"，
+        # 而在**逐帧独立取值** —— 每帧都挑一个当帧最优下边缘，
+        # 帧与帧之间可以差十几像素，时序曲线上于是全是毛刺。
+        #
+        # 闸门按航迹维护"最近若干帧被采信过的值"，
+        # 用中位数 + MAD 判离群：离群就换下一个候选，
+        # 全都离群就保持上次有效值（宁可短暂沿用，也不让曲线跳）。
+        self._edge_gate = EdgeStabilityGate()
+        # ---- 上边缘的时序闸门（第二十八轮需求3）--------------------------
+        #
+        # 以前只有**下边缘**与**像素高度**两道闸门，**上边缘**是直接
+        # 取分割掩膜的顶行 —— 分割掩膜的顶行逐帧会抖（船顶的桅杆、
+        # 栏杆、集装箱边界都在那附近），抖动直接进到像素高度里。
+        # 现在上边缘也走一道**独立**的闸门（独立实例 = 独立历史，
+        # 不会与下边缘/像素高度互相污染）。
+        self._top_gate = EdgeStabilityGate(history_size=12, abs_tolerance=5.0)
+        # ---- 第三十轮（需求2）：距离的稳健平滑 ----------------------------
+        #
+        # 高度 H = h·d/f 对距离是 **1:1 线性**的 ——
+        # 距离抖 3%，高度就抖 3%（几米量级），
+        # 与像素抖动同量级甚至更大。OCR 测距最容易抖。
+        #
+        # 第三十一轮：**单一**窗口（不再按来源分路）——
+        # 距离来源会逐帧翻转，分路时每条路的窗口几乎都是冷的，
+        # "平滑"退化成照抄原值，距离抖动 1:1 传进高度。
+        # "换设置"的场景由 20% 突变规则兜住（清窗 + 直接采信）。
+        self._distance_filter = MedianWindowFilter(window=3, hampel=True,
+                                                   n_sigma=3.0)
+        self._distance_last_raw: Dict[str, float] = {}
         self.image_enhancer = ImageEnhancer()
+
+        # ---- ORB 预热（第二十六轮性能优化）------------------------------
+        #
+        # OpenCV 的 ORB 在进程内第一次 detectAndCompute 要 ~1.2 s
+        # （一次性初始化，与图像大小无关）。这 1.2 s 落在视频第一帧上，
+        # 用户看到的就是"开头卡一下"。这里用后台线程提前热身。
+        self._warmup_pose_backend()
 
         # ---- 目标跟踪（Core/tracking）----
         self.track_store = track_store
@@ -691,11 +740,27 @@ class ShipDetector:
         # ========== 步骤 D-3：确定测距距离（AIS → OCR → 手动 → 无）==========
         final_distance, dist_source = self._resolve_distance(
             img, params, distance_m, manual_params, distance_source)
+        # 第三十轮（需求2）：距离**稳健平滑**。
+        #
+        # 高度 H = h · d / f 对距离是 **1:1 线性**的：
+        # 距离抖 3%，高度就抖 3%（几米量级）——
+        # 这与像素抖动是同一量级甚至更大的噪声来源，
+        # 而 OCR 测距恰恰最容易抖（识别框差一像素，读数就变）。
+        #
+        # 平滑按**距离来源**分路（AIS / OCR / 手动各自独立），
+        # 避免来源切换时把两个量级的距离混在一起；
+        # 变化超过 20% 视为"设置变了"（用户改手动距离 / 换了目标），
+        # 直接采信新值并清空窗口，不做平滑。
+        distance_raw = final_distance
+        final_distance = self._smooth_distance(final_distance, dist_source)
         params['used_distance'] = final_distance
         params['laser_distance'] = final_distance  # UI 层取到的也是最终参与计算的值
         params['laser_distance_source'] = dist_source
         params['distance_source'] = dist_source
         params['has_distance'] = final_distance > 0
+        params['distance_raw_m'] = float(distance_raw)
+        params['distance_smoothed'] = abs(float(distance_raw)
+                                          - float(final_distance)) > 1e-9
 
         # ========== 步骤 D-4：环境参数 ==========
         # environment 为 None 时不调用（保持改正器里的上一次取值）
@@ -728,6 +793,16 @@ class ShipDetector:
         ships_info = []
         model = PinholeHeightModel(params)
         params_valid = bool(params.get('valid')) and float(params.get('f_y') or 0) > 0
+
+        # 当前帧里**所有**船的检测框 → 姿态改正的角点检测范围。
+        #
+        # 以前这里不传，改正器只拿"当前这条船"的框做角点检测（±40 px），
+        # 画面里同时有几条船时，可用的特征点少一半以上，
+        # 匹配数掉到十几个（实测 11 个），姿态改正因此被判为不可信。
+        # 参考图侧同样改成"覆盖全部船"（见 ShipAttitudeErrorCorrector）。
+        params['roi_boxes'] = [tuple(int(v) for v in b['bbox'])
+                               for b in boxes
+                               if isinstance(b, dict) and b.get('bbox')]
 
         for idx, box in enumerate(boxes):
             ship = self._process_detection(
@@ -932,6 +1007,54 @@ class ShipDetector:
                 print(f"手动参数内参计算失败: {e}")
 
         return params
+
+    # ------------------------------------------------------------------
+    def _smooth_distance(self, distance: float, source: str) -> float:
+        """
+        距离的稳健平滑（第三十轮需求2，第三十一轮修正）
+
+        高度 ``H = h · d / f`` 对距离是 **1:1 线性**的：
+        距离抖 3%，高度就抖 3%（几米量级），
+        与像素抖动同量级甚至更大 —— OCR 测距读数差一个像素，
+        高度就跟着变。
+
+        规则
+        ----
+        * **单一窗口**（不分路）：距离来源（``_resolve_distance`` 的
+          优先级链 AIS → 手动 → OCR → 固定值）会**逐帧翻转**，
+          上一帧 OCR、这一帧手动的情况很常见。
+          分路时每条路的窗口几乎都是冷的（每路只有 1~2 个样本），
+          于是"平滑"退化成"照抄原值"，距离抖动 1:1 传进高度。
+          第三十一轮改成**一条窗口**，窗口才有内容，平滑才成立；
+        * 相对上一次原始读数变化超过 20% → 判定为"设置变了"
+          （用户改了手动距离、换了目标、AIS 换船），
+          **直接采信新值**并清空窗口，不做平滑 ——
+          这一条同时兜住"单一窗口里混进两个量级的距离"；
+        * 其余情况走"Hampel 去尖峰 + 滑动中位数"（窗口 3）。
+
+        :param distance: 本次原始距离（米）
+        :param source: 距离来源标识（仅用于日志与调试）
+        :return: 平滑后的距离（米）
+        """
+        try:
+            d = float(distance)
+        except (TypeError, ValueError):
+            return distance
+        if d <= 0:
+            return d
+        key = self.DISTANCE_FILTER_KEY
+        last = self._distance_last_raw.get(key)
+        if last is not None and last > 0:
+            if abs(d - last) > 0.2 * abs(last):
+                # 大幅变化 → 当作"换设置"，直接采信
+                self._distance_filter.reset(key)
+                self._distance_last_raw[key] = d
+                return d
+        self._distance_last_raw[key] = d
+        try:
+            return float(self._distance_filter.update(d, key=key))
+        except Exception:
+            return d
 
     # ------------------------------------------------------------------
     def _resolve_distance(self, img, params: Dict,
@@ -1282,6 +1405,10 @@ class ShipDetector:
         edge_info = None
 
         bbox_y1, bbox_y2 = y1, y2        # 检测框的上下边缘（原始）
+        # 两个像素口径：检测框原始像素高度（改正前）与精化后像素高度（改正后）。
+        # 缺参数（没有距离/内参）时它们依然成立，界面照样能看到像素数值。
+        pixel_height_bbox = int(bbox_y2 - bbox_y1)
+        pixel_height_final = int(bbox_y2 - bbox_y1)
 
         # ========== 步骤 F1：分割精化上下边缘 ==========
         #
@@ -1313,7 +1440,7 @@ class ShipDetector:
                         print(f"分割精化失败: {e}")
                         seg_result = None
 
-        seg_top, seg_bottom, seg_top_conf, seg_bot_conf = self._seg_edge_values(seg_result)
+        seg_top, seg_bottom, _seg_top_conf, seg_bot_conf = self._seg_edge_values(seg_result)
         # 船底先验：分割下沿（置信度够）优先，否则退回检测框底边。
         # 第十一轮：先验**只**用于置信度与一致性校验；
         # 水线搜索 ROI（ROI-B）锚在**检测框底边**，区域更窄、更准。
@@ -1324,8 +1451,23 @@ class ShipDetector:
 
         # ========== 步骤 C：水线定位（Canny 结构密度塌陷法 + 光流补偿） ==========
         waterline_from_flow = None
+        # 第三十轮（需求2）：**保留亚像素行号**。
+        # 卡尔曼输出的是浮点行号，以前只把 int(...) 交出去，
+        # 像素高度于是被量化到整行（±0.5 px 的量化噪声）。
+        waterline_float = None
 
-        if self.use_waterline_detection or self.use_optical_flow:
+        # 光流开关与水线开关是**两件独立的事**：
+        #   use_waterline_detection —— 是否用"水线"作为下边缘（判据来源）
+        #   use_optical_flow       —— 该判据是否用光流（帧间运动补偿）
+        #
+        # 第二十六轮修的 bug：以前这里写的是
+        #     if self.use_waterline_detection or self.use_optical_flow:
+        # 也就是"只要开了光流，水线就一定参与测高"，
+        # 而"关掉光流法"这个开关对水线判据**完全无效** ——
+        # 用户做 A/B/C 三组对照实验时，
+        # "启用水线检测 + 不用光流法"那一组跑的还是光流水线，
+        # 三组结论自然分不开。现在两个开关都真正生效。
+        if self.use_waterline_detection:
             try:
                 # 光流水线水线检测只用于**视频**链路。
                 #
@@ -1333,7 +1475,10 @@ class ShipDetector:
                 # 拿它做光流毫无意义（甚至会给出完全错误的水线），
                 # 所以图片一律走密度塌陷法。
                 is_video = str(self.source_context.get('source_type', 'image')) == 'video'
-                prev_for_flow = self.prev_img if is_video else None
+                # 只有**开了光流法**才把上一帧交给光流水线；
+                # 关掉光流法时水线一律走基础边缘提取（密度塌陷法）。
+                prev_for_flow = (self.prev_img
+                                 if (is_video and self.use_optical_flow) else None)
                 edge_info = self.edge_extractor.extract_refined_edges(
                     original_img, bbox_tuple, prev_for_flow,
                     ship_id=track_id, distance=final_distance,
@@ -1342,6 +1487,12 @@ class ShipDetector:
                 )
                 if edge_info and 'water_edge' in edge_info:
                     refine_y, refine_conf = edge_info['water_edge']
+                    # 第三十轮：亚像素行号（缺失时退回到整数行号）
+                    refine_y_float = edge_info.get('water_edge_float')
+                    try:
+                        refine_y_float = float(refine_y_float)
+                    except (TypeError, ValueError):
+                        refine_y_float = float(refine_y)
                     # 水线结果必须"可信"才允许覆盖分割下边缘：
                     #   1) 置信度不低于 flow_min_confidence（置信度由检测
                     #      自身证据算出：结构密度塌陷对比度 + 边缘支撑 +
@@ -1354,6 +1505,7 @@ class ShipDetector:
                         ship_h = max(y2 - y1, 1)
                         if abs(int(refine_y) - ref_bottom) < ship_h * self.flow_max_jump_ratio:
                             waterline_from_flow = int(refine_y)
+                            waterline_float = refine_y_float
                         else:
                             print(f"由于精化跳变过大 ({abs(int(refine_y) - ref_bottom)}px)，已忽略本次水线修正")
                     else:
@@ -1376,6 +1528,8 @@ class ShipDetector:
             seg_result=seg_result,
             waterline_from_flow=waterline_from_flow,
             img_shape=original_img.shape[:2],
+            track_id=track_id,
+            waterline_float=waterline_float,
         )
 
         seg_valid = seg_top is not None and seg_bottom is not None
@@ -1385,12 +1539,51 @@ class ShipDetector:
             y_top_final, y_water_final = bbox_y1, bbox_y2
             edge_sources = {'top': 'bbox', 'bottom': 'bbox'}
 
+        # ========== 时序稳定性闸门（第二十六轮新增）==================
+        #
+        # 融合之后还有一道闸：**像素高度**也必须与这条航迹的历史一致。
+        #
+        # 上边缘来自分割掩膜、下边缘来自水线，两者都会逐帧抖动；
+        # 前面那道"下边缘闸门"只管住下边缘，
+        # 这里再对最终的像素高度做一次中位数 + MAD 判定：
+        # 判为离群时**保持上一次的像素高度**（用下边缘回推），
+        # 于是"A 组毛刺密集 / C 组向下尖刺"这类逐帧极值跳变被压住，
+        # 同时不会像"直接归零"那样把曲线打成单点崩溃。
+        box_h = max(int(bbox_y2 - bbox_y1), 1)
+        pixel_height_gated = y_water_final - y_top_final
+        height_decision = self._edge_gate.filter_value(
+            track_id, pixel_height_gated, box_height=box_h)
+        if height_decision.held:
+            held_h = int(round(height_decision.value))
+            new_bottom = y_top_final + held_h
+            if new_bottom > y_top_final and new_bottom < original_img.shape[0]:
+                y_water_final = new_bottom
+                edge_sources['bottom'] = edge_sources.get('bottom', 'bbox')
+                edge_sources['bottom_held'] = True
+                edge_sources['bottom_hold_reason'] = height_decision.reason
+            else:
+                edge_sources['height_hold_failed'] = True
+        else:
+            pixel_height_gated = int(round(height_decision.value))
+
         # 分割信息在融合之后整理，才能带上"上下边缘来源"
         seg_info = self._describe_segmentation(seg_result, bbox_tuple, edge_sources)
 
         # ========== 步骤 E：针孔模型测高 ==========
         raw_height = 0.0
         corrected_height = 0.0
+        refined_height = 0.0
+        # 透视交叉校验的产出（第二十八轮需求7）
+        ray_model_height = 0.0
+        perspective_deviation_pct = 0.0
+        # 像素高度是**纯几何量**，与"有没有距离"无关。
+        #
+        # 第二十六轮修的 bug：以前像素高度是"有米制高度时才报"，
+        # 于是某一帧距离/AIS 短暂丢失 → 米制高度归零 → 像素高度也归零 →
+        # 时序曲线上出现一个"直接掉到 0"的单点崩溃（B 组症状）。
+        # 现在像素高度始终按几何报出，缺距离只影响米制值。
+        pixel_height_bbox = int(bbox_y2 - bbox_y1)
+        pixel_height_final = y_water_final - y_top_final
         # 缺距离与缺内参是两种不同的失败，必须分开报，
         # 否则用户会以为是"相机参数没识别"，实际是"AIS 没加载、图里也没有激光距离"。
         if final_distance <= 0:
@@ -1418,17 +1611,59 @@ class ShipDetector:
             #     改正前 = 检测框测高
             #     改正后 = 边缘精化 + 姿态改正
             # 两列会真实反映改正带来的变化。
-            measurement_bbox = model.height_between(bbox_y1, bbox_y2)
-            raw_height = measurement_bbox.metric_height
+            #
+            # 口径（第二十二轮要求）：**直接用检测框所占的像素数值**换算，
+            # 即平行投影 H = h · d / f，不再用逐点射线模型 ——
+            # 射线模型会额外引入"上下边缘到光轴的视角差"，
+            # 于是"改正前"那一列里混进了透视修正，不再是纯粹的检测框口径。
+            raw_height = model.metric_height(pixel_height_bbox)
 
             # ---- 边缘精化后的高度（改正后的起点）----
-            refined_height = model.height_between(
-                y_top_final, y_water_final).metric_height
+            # 同样是"像素数值 × d / f"：精化后的上下边缘之差就是像素高度。
+            refined_height = model.metric_height(pixel_height_final)
             error_analysis = None
+
+            # ---- 透视交叉校验（第二十八轮需求7）------------------------
+            #
+            # 交底书 E2 的 H = h·d/f 是**平行投影近似**：它把"上下边缘
+            # 到光轴的视角差"整体忽略了。船不在光轴上（或者相机有俯仰角）
+            # 时，这个近似的偏差是**系统性**的，不是随机误差，
+            # 误差改正器也纠正不了它。
+            #
+            # 这里**不改变交付口径**（仍然是 h·d/f，验收脚本依赖这一点），
+            # 只是额外算一遍**逐点射线模型** h(y) = d·tan(tilt+atan((y−c_y)/f))，
+            # 把两者的相对偏差作为**诊断量**报出来：
+            #   偏差 > 3% → 界面提示"该目标离光轴较远/相机有俯仰，
+            #                 平行投影近似带来的系统性偏差已达 x%"。
+            # 这样"高度到底准不准"有了**可核对的口径**，
+            # 而不是只有一个数字。
+            ray_model_height = 0.0
+            perspective_deviation_pct = 0.0
+            try:
+                _ray = model.height_between(y_top_final, y_water_final,
+                                            use_ray_model=True)
+                ray_model_height = float(getattr(_ray, 'metric_height', 0.0))
+                if refined_height > 0 and ray_model_height > 0:
+                    perspective_deviation_pct = (
+                        (ray_model_height - refined_height)
+                        / refined_height * 100.0)
+            except Exception:
+                ray_model_height = 0.0
+                perspective_deviation_pct = 0.0
 
             # ========== 步骤 F：误差改正 ==========
             ship_params = dict(params)
             ship_params['used_distance'] = final_distance
+            # 航迹号：只在**视频**链路下发。
+            #
+            # 有了它，改正器才会启用"分航迹的稳健中位数滤波"，
+            # 抑制单点粗差与毛刺；图片模式是单帧，没有时序可滤，
+            # 而且不同图片若共用航迹号会互相污染，因此不下发。
+            _is_video_ctx = (str(self.source_context.get('source_type', 'image'))
+                             == 'video')
+            ship_params['track_id'] = (int(track_id)
+                                       if (_is_video_ctx and track_id is not None
+                                           and int(track_id) >= 0) else None)
             # 当前帧图像用于姿态估计（ORB 特征匹配）
             ship_params['current_frame'] = original_img
             # 参考帧 —— 少了它，姿态改正就走不到专利的"本质矩阵"主流程，
@@ -1440,8 +1675,6 @@ class ShipDetector:
             # e1：边缘精化量（像素）—— 精化后的像素高度相对检测框高度的变化。
             # 测高用的是精化后的边缘，因此 e1 不再以像素量重复累加；
             # 它的**米制**真实变化由 height_after − height_before 给出。
-            pixel_height_bbox = bbox_y2 - bbox_y1
-            pixel_height_final = y_water_final - y_top_final
             # 键名必须与改正器一致（'edge_error_px'），否则改正器会退回
             # 分割模块自己的 Δh_edge，上报的精化量与实际用的边缘对不上
             ship_params['edge_error_px'] = float(pixel_height_final - pixel_height_bbox)
@@ -1452,6 +1685,9 @@ class ShipDetector:
             # 改正前后的两个基线（米）：检测框测高 vs 精化后测高
             ship_params['height_before_edge_m'] = float(raw_height)
             ship_params['height_after_edge_m'] = float(refined_height)
+            # 第二十八轮（需求7）：透视交叉校验的两个诊断量
+            ship_params['ray_model_height_m'] = float(ray_model_height)
+            ship_params['perspective_deviation_pct'] = float(perspective_deviation_pct)
 
             if seg_valid:
                 ship_params['segmentation_result'] = seg_result
@@ -1484,6 +1720,14 @@ class ShipDetector:
             y_top=int(y_top_final),
             used_distance=final_distance,
             raw_height=round(raw_height, 2) if raw_height > 0 else 0.0,
+            # 像素高度是纯几何量，**不因缺距离而归零**（第二十六轮修），
+            # 否则时序曲线上会出现"掉到 0"的单点崩溃。
+            raw_pixel_height=float(pixel_height_bbox),
+            pixel_height=float(pixel_height_final),
+            # 透视交叉校验（第二十八轮需求7）：射线模型高度与平行投影
+            # 口径的相对偏差（%）。交付高度仍是 h·d/f，这个字段只做诊断。
+            ray_model_height=round(float(ray_model_height), 2),
+            perspective_deviation_pct=round(float(perspective_deviation_pct), 2),
             edge_info=edge_info,
             error_analysis=error_analysis,
             waterline_roi=waterline_roi,
@@ -1534,7 +1778,10 @@ class ShipDetector:
                     bbox_tuple: Tuple[int, int, int, int],
                     seg_result,
                     waterline_from_flow: Optional[int],
-                    img_shape=None) -> Tuple[int, int, Dict[str, str]]:
+                    img_shape=None,
+                    track_id: Optional[int] = None,
+                    waterline_float: Optional[float] = None
+                    ) -> Tuple[int, float, Dict[str, str]]:
         """
         边缘融合：把检测框、分割精化边缘、光流水线合成最终的上下边缘
 
@@ -1552,11 +1799,12 @@ class ShipDetector:
 
         置信度门槛：上下边缘各自要求 ≥ ``seg_edge_min_confidence``。
 
-        来源优先级：
-            上边缘：分割掩膜顶（检测框本身没有更准的顶）
-            下边缘：光流水线 > 分割掩膜底 > 检测框底
-                    （光流结果只有在 ``flow_min_confidence`` 以上、
-                      且相对框底跳变 < ``flow_max_jump_ratio``·框高时才可信）
+        来源优先级（第二十二轮要求的**成对**级联）：
+            1) 分割上边缘 + 水线下边缘   → 两者都有置信度时
+            2) 分割上边缘 + 分割下边缘   → 没有水线检测（或水线不可信）时
+            3) 检测框上边缘 + 检测框下边缘 → 没用图像分割时
+            三档**整对回退**，绝不允许"框顶 + 水线底"这种混搭：
+            混搭出来的像素高度既不是检测框的，也不是任何一条边的。
 
         :return: (y_top_final, y_water_final, edge_sources)
         """
@@ -1573,32 +1821,159 @@ class ShipDetector:
         seg_top, seg_bottom, top_conf, bot_conf = self._seg_edge_values(seg_result)
 
         # ---- 上边缘：分割掩膜顶 ----
+        seg_top_ok = False
         if seg_top is not None and top_conf >= self.seg_edge_min_confidence:
             lo = max(int(math.floor(y1 - expand)), 0)
             hi = min(int(y2 - 1), img_h - 1)
             if lo <= seg_top <= hi:
                 y_top_final = seg_top
+                seg_top_ok = True
                 # 越出检测框时额外标记，方便 UI 区分"精化"与"扩框"
                 edge_sources['top'] = ('segmentation' if seg_top >= y1
                                        else 'segmentation_out')
+                # 第二十八轮（需求3）：上边缘也要过**时序闸门**。
+                #
+                # 分割掩膜的顶行逐帧会抖（桅杆、栏杆、集装箱边界都在
+                # 那附近），抖动直接进到像素高度里。以前只有下边缘与
+                # 像素高度两道闸门，上边缘是"裸取"的，是被忽略的
+                # 毛刺来源之一。现在上边缘走一道**独立**闸门：
+                # 抖动被压住、离群时短暂沿用上一次的稳定值，
+                # 连续离群会强制重新同步（不会冻死）。
+                filtered_top, top_reason, top_held = self._filter_top_edge(
+                    track_id, seg_top, bh)
+                if filtered_top != int(seg_top):
+                    y_top_final = int(filtered_top)
+                    edge_sources['top'] = 'segmentation'
+                if top_reason:
+                    edge_sources['top_gate'] = top_reason
+                if top_held:
+                    edge_sources['top_held'] = True
             else:
                 print(f"分割上边缘 {seg_top} 超出允许范围 [{lo}, {hi}]，放弃上边缘精化")
 
         # ---- 下边缘：水线检测优先，其次分割掩膜底 ----
-        if waterline_from_flow is not None:
-            y_water_final = int(waterline_from_flow)
-            edge_sources['bottom'] = 'waterline'
-        elif seg_bottom is not None and bot_conf >= self.seg_edge_min_confidence:
+        seg_bottom_ok = False
+        if seg_bottom is not None and bot_conf >= self.seg_edge_min_confidence:
             lo = max(int(y1 + 1), 0)
             hi = min(int(math.ceil(y2 + expand)), img_h - 1)
             if lo <= seg_bottom <= hi:
-                y_water_final = seg_bottom
+                seg_bottom_ok = True
                 edge_sources['bottom'] = ('segmentation' if seg_bottom <= y2
                                           else 'segmentation_out')
             else:
                 print(f"分割下边缘 {seg_bottom} 超出允许范围 [{lo}, {hi}]，放弃下边缘精化")
 
-        return int(y_top_final), int(y_water_final), edge_sources
+        # ---- 成对级联 ----
+        #
+        # 上边缘没有拿到可信的分割结果时，整对退回检测框：
+        # 此时既不能用分割顶，也不能再用水线底（那是"框顶 + 水线底"的混搭）。
+        if not seg_top_ok:
+            if waterline_from_flow is not None:
+                print("没有可用的分割上边缘，整对退回检测框（水线结果一并作废）")
+            y_top_final, y_water_final = y1, y2
+            edge_sources = {'top': 'bbox', 'bottom': 'bbox'}
+            return int(y_top_final), int(y_water_final), edge_sources
+
+        # 有分割上边缘：下边缘优先用水线，其次用分割底
+        if waterline_from_flow is not None:
+            y_water_final = int(waterline_from_flow)
+            edge_sources['bottom'] = 'waterline'
+            # 第三十轮（需求2）：**保留亚像素**。
+            #
+            # 卡尔曼输出的水线行号本来就是浮点（例如 512.37），
+            # 以前只交出整数行 → 像素高度被量化到整行，
+            # 等于在曲线上叠加了 ±0.5 px 的量化噪声
+            # （1 px 对应几厘米，量化噪声就是几厘米）。
+            # 现在把浮点行号一并带下去，
+            # 让像素高度保留亚像素精度（测高层按整像素的量级使用）。
+            if waterline_float is not None:
+                try:
+                    w_float = float(waterline_float)
+                except (TypeError, ValueError):
+                    w_float = None
+                if (w_float is not None
+                        and abs(round(w_float) - int(waterline_from_flow)) <= 1):
+                    y_water_final = w_float
+                    edge_sources['bottom_subpixel'] = True
+        elif seg_bottom_ok:
+            y_water_final = int(seg_bottom)
+        else:
+            # 既没有水线也没有可信的分割下边缘 → 整对退回检测框
+            print("既没有水线也没有可用的分割下边缘，整对退回检测框")
+            y_top_final, y_water_final = y1, y2
+            edge_sources = {'top': 'bbox', 'bottom': 'bbox'}
+            return int(y_top_final), int(y_water_final), edge_sources
+
+        # ---- 下边缘时序稳定性闸门（第二十六轮新增）------------------
+        #
+        # 逐帧独立挑"当帧最优下边缘"，等于在时序曲线上叠加高频噪声源：
+        # 水面反光、浪花遮挡时，帧与帧的下边缘能差十几像素，
+        # 于是 A 组（光流水线）毛刺密集、C 组（基础边缘）向下尖刺。
+        #
+        # 闸门按航迹维护"最近若干帧采信过的下边缘"，
+        # 用中位数 + MAD 判离群：
+        #   水线离群 → 换分割底；分割底离群 → 换检测框底；
+        #   全都离群 → 保持上次采信的下边缘。
+        #
+        # 注意：只有在**上边缘确实是分割上边缘**时才做替换 ——
+        # 整对回退到检测框的分支已经提前 return，不会走到这里。
+        gate = getattr(self, '_edge_gate', None)
+        if gate is not None and track_id is not None:
+            candidates = [(int(y_water_final), edge_sources.get('bottom', 'bbox'))]
+            if (waterline_from_flow is not None
+                    and edge_sources.get('bottom') != 'waterline'):
+                candidates.append((int(waterline_from_flow), 'waterline'))
+            if seg_bottom_ok:
+                candidates.append((int(seg_bottom), 'segmentation'))
+            candidates.append((int(y2), 'bbox'))
+            decision = gate.filter_bottom(track_id, candidates,
+                                          box_height=bh)
+            if decision.value != int(y_water_final):
+                edge_sources['bottom'] = decision.source
+                edge_sources['bottom_gate'] = decision.reason
+                if decision.held:
+                    edge_sources['bottom_held'] = True
+                # 闸门换掉了下边缘 → 亚像素信息作废（那一行没有亚像素）
+                y_water_final = int(decision.value)
+                edge_sources.pop('bottom_subpixel', None)
+            elif decision.reason:
+                edge_sources['bottom_gate'] = decision.reason
+
+        # 第三十轮：下边缘可能是**浮点行号**（亚像素），
+        # 上边缘仍是整数行（分割掩膜的顶行本就是整数）。
+        return int(y_top_final), y_water_final, edge_sources
+
+    # ------------------------------------------------------------------
+    def _filter_top_edge(self, track_id, y_top, box_height=1.0):
+        """
+        上边缘的逐航迹时序滤波（第二十八轮需求3）
+
+        分割掩膜的顶行逐帧会抖（桅杆、栏杆、集装箱边界都在那附近），
+        抖动直接进到像素高度里。以前**上边缘是裸取的** ——
+        只有下边缘与像素高度两道闸门管着它，是被忽略的毛刺来源之一。
+
+        这里用一道**独立**的 :class:`EdgeStabilityGate`（独立实例 =
+        独立历史，不会与下边缘 / 像素高度互相污染）：
+
+        * 逐帧抖动 → 判为离群 → 短暂沿用上一次的稳定上边缘；
+        * 连续离群 → 闸门自身的 ``FORCE_RESYNC_HOLDS`` 强制重新同步，
+          **不会把输出冻死**（第二十七轮已修过同类问题）。
+
+        :param track_id: 航迹号（<= 0 / None 表示不跟踪，直接原样返回）
+        :param y_top: 本次测得的上边缘行号
+        :param box_height: 检测框高度（像素），用于按比例缩放容差
+        :return: ``(滤波后的行号, 说明, 是否沿用了上次值)``
+        """
+        try:
+            raw = int(y_top)
+        except (TypeError, ValueError):
+            return int(y_top), '', False
+        gate = getattr(self, '_top_gate', None)
+        if gate is None or track_id is None or int(track_id) <= 0:
+            return raw, '', False
+        decision = gate.filter_value(int(track_id), float(raw),
+                                     box_height=box_height)
+        return int(round(decision.value)), decision.reason, bool(decision.held)
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -1635,7 +2010,7 @@ class ShipDetector:
             bbox_height = None
             bbox_top = bbox_bottom = None
             if bbox_tuple is not None:
-                bx1, by1, bx2, by2 = [int(v) for v in bbox_tuple]
+                _bx1, by1, _bx2, by2 = [int(v) for v in bbox_tuple]
                 bbox_top, bbox_bottom = by1, by2
                 bbox_height = by2 - by1
 
@@ -1831,6 +2206,34 @@ class ShipDetector:
         return corrector.match_keypoints(ref, cur, roi_boxes=roi_boxes)
 
     # ------------------------------------------------------------------
+    def _warmup_pose_backend(self) -> None:
+        """
+        后台预热姿态改正用的 ORB 特征检测器（第二十六轮性能优化）
+
+        OpenCV 的 ORB 在**进程内第一次**调用 detectAndCompute 时要 ~1.2 s
+        （一次性初始化，与图像大小无关：64×64 的小图同样要 1.2 s）。
+        这 1.2 s 如果落在视频的第一帧上，用户看到的就是"开头卡一下"。
+
+        这里在检测器构造时用**守护线程**提前热身：
+          * 不阻塞界面启动（预热在后台线程里跑）；
+          * 检测线程与预热线程共用同一个 ORB 对象 + 同一把锁，不会并发调用。
+        """
+        if not self.use_error_correction or self.height_corrector is None:
+            return
+        corrector = getattr(self.height_corrector, 'ship_attitude_corrector', None)
+        if corrector is None:
+            return
+        try:
+            def _worker():
+                try:
+                    corrector.warmup_orb()
+                except Exception:
+                    pass
+            t = threading.Thread(target=_worker, name='orb-warmup', daemon=True)
+            t.start()
+        except Exception:
+            pass
+
     def _update_pose_reference(self, frame: np.ndarray, distance: float,
                                ship_boxes=None):
         """
@@ -1861,7 +2264,12 @@ class ShipDetector:
                         cx = frame.shape[1] / 2.0
                         ship_box = min(ship_boxes,
                                        key=lambda b: abs((b[0] + b[2]) / 2.0 - cx))
-                corrector.add_candidate_frame(frame, distance, ship_box=ship_box)
+                # 第二十轮：把**全部**船框一并给过去 ——
+                # 参考图侧的角点检测范围覆盖画面里的每一条船，
+                # 匹配点数从十几个升到几十个。
+                corrector.add_candidate_frame(frame, distance,
+                                             ship_box=ship_box,
+                                             ship_boxes=ship_boxes)
                 self._last_pose_distance = distance
         except Exception as e:
             print(f"姿态参考帧更新失败: {e}")
@@ -1967,6 +2375,13 @@ class ShipDetector:
         # 分割缓存是按航迹存的，换航迹/换视频后必须一起清掉，
         # 否则新目标会继承上一段的边缘偏移
         self.clear_segmentation_cache()
+        # 第三十一轮：距离平滑改成单一窗口后，换视频必须把窗口清空 ——
+        # 否则上一段视频的距离会残留在窗口里，给新段的高度带来滞后的偏差。
+        try:
+            self._distance_filter.reset()
+            self._distance_last_raw.clear()
+        except Exception:
+            pass
         if new_session and self.track_store is not None:
             try:
                 self.track_store.begin_session()
@@ -2053,8 +2468,70 @@ class ShipDetector:
         :param source_type: 'image' / 'video'
         :param source_path: 来源文件路径（只是字符串，不存图片）
         """
+        previous = (self.source_context.get('source_type'),
+                    self.source_context.get('source_path'))
         self.source_context['source_type'] = str(source_type or 'image')
         self.source_context['source_path'] = str(source_path or '')
+        # 数据源变了 → 时序闸门的历史必须清空。
+        #
+        # 第二十六轮：闸门按航迹号记历史，而航迹号在不同数据源之间会重复
+        # （新视频的第一条船又叫 track 1），不清理的话上一段视频的
+        # "有效下边缘"会把新视频的头几帧判成离群。
+        #
+        # 判定条件用"类型 + 路径"：视频逐帧调用时路径不变（不重置），
+        # 图片每张路径都不同（每张图独立测量，互不污染）。
+        if previous != (self.source_context['source_type'],
+                        self.source_context['source_path']):
+            self._reset_temporal_state()
+
+    # ------------------------------------------------------------------
+    def _reset_temporal_state(self) -> None:
+        """
+        清空所有**跨帧**的时序状态（第二十六轮新增）
+
+        时序闸门、EMA 历史、稳健中位数滤波、倾角平滑历史
+        都是"跨帧"的；换了数据源（另一张图 / 另一段视频）之后
+        这些历史必须清空，否则新数据源的头几帧会被旧历史判成离群。
+        """
+        try:
+            self._edge_gate.reset()
+        except Exception:
+            pass
+        try:
+            # 第二十八轮：上边缘的时序闸门同样要清
+            self._top_gate.reset()
+        except Exception:
+            pass
+        try:
+            # 第二十七轮：卡尔曼滤波状态也要一起清（否则重新开始一段检测时，
+            # 上一段的状态会继续影响新一段的前几帧）
+            self.edge_extractor.reset_filters()
+        except Exception:
+            pass
+        try:
+            if self.height_corrector is not None:
+                # 第三十一轮：视频链路的高度滤波链换成 RobustHeightFilter，
+                # 统计参照改名为 track_height_stats。
+                self.height_corrector.track_height_stats.reset()
+                self.height_corrector.track_height_filter.reset()
+                self.height_corrector.random_corrector.reset()
+                self.height_corrector._height_buffers.clear()
+                self.height_corrector.height_buffer = []
+        except Exception:
+            pass
+        try:
+            if self.height_corrector is not None:
+                self.height_corrector.ship_attitude_corrector._theta_histories.clear()
+        except Exception:
+            pass
+        try:
+            if self.height_corrector is not None:
+                # 换数据源 → 解开"首个远景帧"的锁，
+                # 否则新视频会永远沿用上一段视频的参考图。
+                self.height_corrector.ship_attitude_corrector \
+                    .reset_auto_candidate_state()
+        except Exception:
+            pass
 
     def _check_over_height(self, ships_info: List[ShipDetectionResult],
                            params: Optional[Dict] = None) -> List[Dict]:
@@ -2175,6 +2652,11 @@ class ShipDetector:
         需求："在检测框的上下边缘各扩展一定像素，然后在这两个 ROI 区域内
         做更精细化的分割，以提升检测精度" —— 扩展出来的窄带罩住桅杆顶与水线。
 
+        第二十七轮（需求4）：同一个数值现在也用来决定**水线搜索区域** ——
+        "就按照我设置的边缘 ROI 扩展中的数值进行优化下边缘的提取；
+        而且只在检测框的底边上下扩展该数值，然后在这个区域内进行"。
+        因此这里的扩展量会同步给水线检测器（检测框底边上下各扩展同样的值）。
+
         :param enable: 是否启用
         :param expand_px: 扩展像素数；None 表示保持当前值
         """
@@ -2184,8 +2666,32 @@ class ShipDetector:
                 self.seg_edge_roi_expand_px = max(0, int(expand_px))
             except (TypeError, ValueError):
                 pass
+            # 同步给水线搜索 ROI（第二十七轮需求4）
+            self.edge_extractor.set_waterline_roi_expand(
+                self.seg_edge_roi_expand_px)
         # 边缘来源变了，缓存里的偏移量不再适用
         self.clear_segmentation_cache()
+
+    # ------------------------------------------------------------------
+    def set_corner_roi_expand_px(self, expand_px: int) -> None:
+        """
+        设置角点（姿态特征）检测范围 —— 船舶检测框上下左右各扩展多少像素
+
+        第二十二轮交付："角点检测的范围…就在船舶检测框范围之内
+        （上下左右各扩展 N 个像素，N 可设置）"。
+
+        :param expand_px: 扩展像素数；负数按 0 处理
+        """
+        try:
+            value = max(0, int(expand_px))
+        except (TypeError, ValueError):
+            return
+        corrector = self._attitude_corrector()
+        if corrector is None:
+            return
+        setter = getattr(corrector, 'set_roi_expand_px', None)
+        if setter is not None:
+            setter(value)
 
     # ------------------------------------------------------------------
     # 手动框选 ROI（需求 18）

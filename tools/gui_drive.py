@@ -114,7 +114,8 @@ if os.path.exists(sample_img):
     # 保存最终标注画面
     try:
         lbl = win.frame_label
-        pix = lbl.pixmap()
+        getter = getattr(lbl, 'source_pixmap', None)
+        pix = getter() if getter is not None else lbl.pixmap()
         if pix is not None and not pix.isNull():
             path = os.path.join(out_dir, 'annotated.png')
             pix.save(path)

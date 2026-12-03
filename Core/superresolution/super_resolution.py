@@ -223,21 +223,9 @@ class SuperResolutionEnhancer:
 
         # 需要将原始图像下采样到与超分辨率图像相同的尺寸进行比较
         # 这里我们使用梯度信息作为评价指标
-        orig_grad_x = cv2.Sobel(orig_gray, cv2.CV_64F, 1, 0, ksize=3)
-        orig_grad_y = cv2.Sobel(orig_gray, cv2.CV_64F, 0, 1, ksize=3)
-        orig_gradient = np.sqrt(orig_grad_x**2 + orig_grad_y**2)
-
         sr_grad_x = cv2.Sobel(sr_gray, cv2.CV_64F, 1, 0, ksize=3)
         sr_grad_y = cv2.Sobel(sr_gray, cv2.CV_64F, 0, 1, ksize=3)
         sr_gradient = np.sqrt(sr_grad_x**2 + sr_grad_y**2)
-
-        # 2. 计算梯度增强比
-        gradient_improvement = np.mean(sr_gradient) / np.mean(orig_gradient) if np.mean(orig_gradient) > 0 else 1.0
-
-        # 3. 计算对比度改进
-        orig_std = np.std(orig_gray)
-        sr_std = np.std(sr_gray)
-        contrast_improvement = sr_std / orig_std if orig_std > 0 else 1.0
 
         # ── 重新定义评分 ──
         #
@@ -1089,23 +1077,6 @@ class DeepLearningSREnhancer:
         self.model.eval()
         self.backend = 'torch'
         self.model_scale = int(getattr(model, 'scale', 4) or 4)
-        self.model_input_size = (0, 0)
-        self.available = True
-        self.reason = ''
-        return True
-
-    def load_model_object(self, module) -> bool:
-        """
-        直接使用一个已实例化的 ``nn.Module``（整模型权重入口）
-
-        :param module: ``torch.nn.Module`` 实例
-        :return: 加载成功返回 ``True``
-        """
-        self.model = module.to(self.device)
-        if hasattr(self.model, 'eval'):
-            self.model.eval()
-        self.backend = 'torch'
-        self.model_scale = int(getattr(self.model, 'scale', 4) or 4)
         self.model_input_size = (0, 0)
         self.available = True
         self.reason = ''

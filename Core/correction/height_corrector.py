@@ -42,7 +42,7 @@ e1 的符号推导（重要，改动前务必读完）：
     参数直给路径 params['edge_error_px'] 采用同一约定（精化高 − 框高）。
 """
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -50,6 +50,7 @@ from .attitude import ShipAttitudeErrorCorrector
 from .environment import EnvironmentalErrorCorrector
 from .random_error import RandomErrorCorrector
 from .systematic import SystematicErrorCorrector
+from ..tracking.signal_filters import RobustHeightFilter, RobustTrendFilter
 
 
 def _as_float(value) -> Optional[float]:
@@ -66,7 +67,58 @@ class HeightErrorCorrector:
     """高度测量误差改正器"""
 
     def __init__(self):
+        # ── 随机误差改正器（第二十六轮）──────────────────────────────
+        #
+        # 两条通路：
+        #   random_corrector      —— 窗口=1（恒等），供**没有航迹**的
+        #                           单帧场景使用，保持原有行为不变；
+        #   track_random_corrector —— 分航迹的**稳健中位数**滤波，
+        #                           用于视频链路的逐帧测高。
+        #
+        # 为什么必须是稳健的：移动平均对单点粗差毫无抵抗力 ——
+        # 一个失效帧会把后面几帧的平均值一起拖偏，
+        # 时序曲线上就出现"单点崩溃 + 后续整体偏移"（B 组症状）。
+        # 中位数 + 离群拒绝对单点粗差免疫。
         self.random_corrector = RandomErrorCorrector(window_size=1)
+        # 第三十一轮（需求2）：视频链路的高度滤波链整体换掉。
+        #
+        # 第三十轮的链是"稳健中位数窗(7) → Hampel(7) → 局部线性(5)"，
+        # 实测**更不稳定**（用户："高度计算时的稳定性，更差了"）。病因：
+        # Hampel 看到的是中位数窗的**阶梯**输出，阶梯的 MAD ≈ 0 →
+        # 离群容差退化到下限 → **真实的台阶变化被判成离群** →
+        # "先冻住、再跳一下"，正是用户看到的台阶感。
+        #
+        # 现在的链是（见 :class:`Core.tracking.signal_filters.RobustHeightFilter`）：
+        #   原始高度 → Hampel(看原始) → 稳健局部线性(7) → 中位(3) → 自适应限速
+        #
+        # 下面这个 ``track_height_stats`` **不再参与输出**，
+        # 只作为"随机误差统计"的参照：它是一个**纯移动平均**窗口，
+        # 记录该航迹最近若干帧原始高度的均值与瞬时偏差，
+        # 供不确定度评估与界面展示使用（不做离群拒绝，
+        # 因此不会冻结、也不会强制重同步而跳变）。
+        self.track_height_stats = RandomErrorCorrector(
+            window_size=7, robust=False)
+        self.random_window_size = 7
+        # ── 第三十一轮（需求2）：稳健测高序列滤波器 ───────────────────
+        #
+        # Hampel 必须看**原始**信号（原始信号的 MAD 是真实的噪声尺度）；
+        # 稳健局部线性用两遍 Theil–Sen 把"阶梯 + 毛刺"的窗口压成
+        # 一个趋势水平（取值时刻 = 内点时间中位数 + 领先 1 帧）；
+        # 3 点中位数抹平残余的半级台阶；自适应限速兜底单帧大跳。
+        self.track_height_filter = RobustHeightFilter(
+            hampel_window=7,
+            n_sigma=3.0,
+            sustain_frames=3,
+            trend_window=7,
+            k=3.0,
+            min_samples=4,
+            floor=0.0,
+            lead=1.0,
+            median_window=3,
+            slew_window=8,
+            slew_k=4.0,
+            slew_min_step=0.0,
+        )
         self.ship_attitude_corrector = ShipAttitudeErrorCorrector()
 
         # 环境误差与系统误差：**只用于不确定度评估与展示**，不参与测高改正
@@ -81,7 +133,10 @@ class HeightErrorCorrector:
         }
 
         # 历史高度测量缓存（用于随机误差改正）
+        # 第二十六轮：改为**分航迹**缓存（key → 列表），
+        # ``self.height_buffer`` 始终指向"当前这条航迹"的缓冲。
         self.height_buffer: List[Tuple[float, Dict]] = []
+        self._height_buffers: Dict[Any, List[Tuple[float, Dict]]] = {}
 
         # 最近一次测量的上下文（供不确定度估计使用）
         self._last_params: Dict = {}
@@ -97,7 +152,7 @@ class HeightErrorCorrector:
         # 相机倾角（透视）与镜头畸变已整体移除：两者的实现都依赖写死的
         # 经验常数（倾角 -0.3°/-0.2°/-0.1°，畸变 k1=-0.02、p1=-0.005），
         # 与实际相机标定无关，保留只会给高度引入稳定的系统偏差。
-        self.enable_random = True           # 移动平均滤波（窗口=1 时为恒等，无副作用）
+        self.enable_random = True           # 随机误差改正（视频链路走稳健中位数滤波）
         self.enable_ship_attitude = True    # 启用：观测姿态改正（1/cosθ）
 
         # 边缘误差改正（分割精化 + 光流水线）开关
@@ -133,23 +188,6 @@ class HeightErrorCorrector:
             temperature=self.environment['temperature'],
             humidity=self.environment['humidity'],
             pressure=self.environment['pressure'],
-        )
-
-    def set_systematic_parameters(self,
-                                  focal_error: Optional[float] = None,
-                                  center_error: Optional[float] = None,
-                                  angle_error: Optional[float] = None) -> None:
-        """
-        设置标定残差（焦距相对误差 / 主点偏移 / 角度误差）
-
-        :param focal_error: 焦距相对误差（无量纲），None 表示保持原值
-        :param center_error: 主点偏移（像素），None 表示保持原值
-        :param angle_error: 角度误差（度），None 表示保持原值
-        """
-        self.systematic_corrector.set_calibration(
-            focal_error=focal_error,
-            center_error=center_error,
-            angle_error=angle_error,
         )
 
     # ==================================================================
@@ -220,19 +258,34 @@ class HeightErrorCorrector:
         height_after = _as_float(params.get('height_after_edge_m'))
         has_edge_heights = height_before is not None and height_after is not None
 
+        edge_base: Dict = {}
+        if already_applied and has_edge_heights:
+            # 精化后的边缘已用于测高：e1 是"精化改动了多少"，不再重复累加，
+            # 但改正的**基准**要换成检测框高度，最终值取精化后高度。
+            #
+            # 这一段**不受 enable_edge 开关影响**（第二十二轮要求）：
+            # 改正后高度 = 精化后像素高度换算值 + 姿态改正，
+            # 与"边缘误差模块是否启用"无关 ——
+            # 早先把它放在 enable_edge 分支里，一旦关掉边缘改正，
+            # 精化后的边缘就被整个丢掉，高度退回检测框口径。
+            e1_m = float(height_after) - float(height_before)
+            corrected_height = float(height_after)
+            edge_base = {
+                'already_applied': True,
+                'source': 'refined_edges',
+                'height_before_edge_m': float(height_before),
+                'height_after_edge_m': float(height_after),
+                'note': ('以检测框测高为基线，边缘精化量 e1 = '
+                         '精化后高度 − 检测框高度（不重复累加）'),
+            }
+
         if self.enable_edge:
-            e1_px, edge_analysis = self._compute_edge_error(params)
+            e1_px, edge_detail = self._compute_edge_error(params)
+            edge_analysis = dict(edge_detail)
+            edge_analysis.update(edge_base)
             if already_applied and has_edge_heights:
-                # 精化后的边缘已用于测高：e1 是"精化改动了多少"，不再重复累加，
-                # 但改正的**基准**要换成检测框高度，最终值取精化后高度。
-                e1_m = float(height_after) - float(height_before)
-                corrected_height = float(height_after)
-                edge_analysis['already_applied'] = True
-                edge_analysis['source'] = 'refined_edges'
-                edge_analysis['height_before_edge_m'] = float(height_before)
-                edge_analysis['height_after_edge_m'] = float(height_after)
-                edge_analysis['note'] = ('以检测框测高为基线，边缘精化量 e1 = '
-                                         '精化后高度 − 检测框高度（不重复累加）')
+                # 已在上面按"精化后高度"设好基准，这里不再重复累加 e1。
+                pass
             elif already_applied:
                 edge_analysis['already_applied'] = True
                 edge_analysis['note'] = '精化量已包含在测高用像素高度中，不重复累加'
@@ -249,6 +302,8 @@ class HeightErrorCorrector:
                 # 两者互为相反数，_compute_edge_error 里已做转换。
                 e1_m = e1_px * meters_per_pixel
                 corrected_height += e1_m
+        else:
+            edge_analysis = dict(edge_base)
 
         # ========== 阶段2：船舶姿态误差改正 e2（交底书 F2） ==========
         attitude_analysis = {}
@@ -261,15 +316,80 @@ class HeightErrorCorrector:
             e2_m = corrected_height - before
 
         # ========== 阶段3：随机误差改正 ==========
+        #
+        # 有航迹号 → 走**分航迹的稳健高度滤波链**（视频链路）：
+        #   原始高度 → Hampel(原始) → 稳健局部线性(7) → 中位(3) → 自适应限速
+        # 没有航迹号（单帧图片等）→ 沿用窗口=1 的恒等通路，行为不变。
+        #
+        # 第三十一轮（需求2）换链的缘由：第三十轮那条链把 Hampel 放在
+        # **中位数窗之后**，Hampel 看到的是阶梯序列（容差退化），
+        # 于是真实台阶被误判成离群 → "先冻住、再跳一下" → 稳定性更差。
+        # 现在 Hampel 直接看原始信号，台阶交给"内点时间中位数 + 领先 1 帧"
+        # 的稳健局部线性跟随，残余微跳由中位(3)与自适应限速收拾。
         random_errors = {}
+        track_key = params.get('track_id')
         if self.enable_random:
-            corrected_height = self.random_corrector.add_measurement(corrected_height)
-            random_errors['moving_average'] = self.random_corrector.moving_average()
-            random_errors['buffer_size'] = len(self.random_corrector.measurement_buffer)
-            random_errors['current_deviation'] = self.random_corrector.current_deviation
+            if track_key is not None and int(track_key) >= 0:
+                track_id = int(track_key)
+                # ---- 统计参照（**不参与输出**）--------------------------
+                # 纯移动平均窗口：记录该航迹最近 7 帧原始高度的均值，
+                # 供不确定度评估与界面展示。它不做离群拒绝，
+                # 因此既不会冻结输出，也不会强制重同步而跳变。
+                stats = self.track_height_stats
+                stats.set_key(track_id)
+                stats.add_measurement(corrected_height, key=track_id)
+                random_errors['method'] = 'robust_local_linear'
+                random_errors['stat_reference'] = 'moving_average'
+                random_errors['window_size'] = stats.window_size
+                random_errors['min_tolerance'] = (
+                    self._random_min_tolerance(meters_per_pixel,
+                                               corrected_height))
 
-        # 缓存测量结果
-        self.height_buffer.append((float(corrected_height), {
+                # ---- 新链路（第三十一轮）--------------------------------
+                # 容差下限 = 半个像素对应的米数（测量分辨率的物理下界）：
+                # 小于测量分辨率的波动不算离群，MAD 也不会退化到 0。
+                half_px = 0.5 * meters_per_pixel
+                res = self.track_height_filter.update(
+                    corrected_height, key=track_id, scale_floor=half_px)
+                corrected_height = res['value']
+                random_errors['pre_filter'] = ('hampel+robust_local_linear'
+                                               '+median3+slew')
+                random_errors['trend_value'] = res['trend_value']
+                random_errors['trend_slope'] = res['slope']
+                random_errors['hampel_outlier'] = res['outlier']
+                random_errors['trend_samples'] = res['samples']
+                random_errors['slew_limited'] = res['slew_limited']
+                random_errors['slew_resync'] = res['slew_resync']
+                random_errors['rejected_count'] = int(
+                    self.track_height_filter.hampel.outlier_count)
+                random_errors['sustained_count'] = int(
+                    self.track_height_filter.hampel.sustained_count)
+                corrector = stats
+            else:
+                corrector = self.random_corrector
+                corrected_height = corrector.add_measurement(corrected_height)
+                random_errors['method'] = 'moving_average'
+                random_errors['window_size'] = corrector.window_size
+                random_errors['rejected_count'] = corrector.rejected_count
+            random_errors['moving_average'] = corrector.moving_average()
+            random_errors['buffer_size'] = len(corrector.measurement_buffer)
+            random_errors['current_deviation'] = corrector.current_deviation
+            random_errors['track_key'] = (int(track_key)
+                                          if track_key is not None else None)
+
+        # 缓存测量结果（**分航迹**缓存 —— 第二十六轮）
+        #
+        # 以前只有一条全局缓存，多条船的高度混在一起算标准差，
+        # 随机误差估计因此完全失真（两条船高度差 10 m 时，
+        # "随机误差"会算出 5 m 这种荒唐数字）。
+        buffer_key = int(track_key) if (track_key is not None
+                                        and int(track_key) >= 0) else '__global__'
+        buf = self._height_buffers.get(buffer_key)
+        if buf is None:
+            buf = []
+            self._height_buffers[buffer_key] = buf
+        self.height_buffer = buf
+        buf.append((float(corrected_height), {
             'distance': float(distance),
             'bbox': bbox,
             'raw_height': float(raw_height)
@@ -349,6 +469,41 @@ class HeightErrorCorrector:
                 'distance': distance,
             }
         }
+
+    # ==================================================================
+    @staticmethod
+    def _random_min_tolerance(meters_per_pixel: float,
+                               value: float) -> float:
+        """
+        随机误差离群判定的**容差下限**（米）
+
+        第三十轮（需求2）新增。容差下限的作用是：**小于测量分辨率的
+        波动不该被当成粗差**。
+
+        以前容差是纯自适应的 ``max(4·1.4826·MAD, 1e-6)``：
+        窗口里取值完全相同时 MAD = 0，容差退化成 ``1e-6``，
+        于是任何偏离都被判成粗差 → 输出冻住 → 强制重同步时跳变。
+
+        取值规则（取大者）：
+
+        * ``0.5 · meters_per_pixel`` ——
+          半个像素对应的米数，即**几何测量分辨率**的物理下界；
+        * ``1e-3 · |value|`` ——
+          量值的 0.1%，作为没有距离参数时的相对噪声底。
+
+        :param meters_per_pixel: 每像素对应的米数（d/f）
+        :param value: 当前高度（米）
+        :return: 容差下限（米）
+        """
+        try:
+            mpp = float(meters_per_pixel or 0.0)
+        except (TypeError, ValueError):
+            mpp = 0.0
+        try:
+            val = float(value or 0.0)
+        except (TypeError, ValueError):
+            val = 0.0
+        return max(0.5 * mpp, 1e-3 * abs(val))
 
     # ==================================================================
     def _compute_edge_error(self, params: Dict) -> Tuple[float, Dict]:

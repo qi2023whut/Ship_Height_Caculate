@@ -7,6 +7,7 @@
 """
 import cv2
 import numpy as np
+import threading
 import time
 from PyQt5.QtCore import QThread, pyqtSignal
 
@@ -24,6 +25,7 @@ class VideoProcessThread(QThread):
     progress_signal = pyqtSignal(int, int)  # current, total
     ocr_params_only_signal = pyqtSignal(dict)  # 专门通知 UI 识别到了新时间
     async_results_signal = pyqtSignal(list, dict, dict, int, list)  # ships_info, params, debug_info, frame_idx, roi_results
+    finished_signal = pyqtSignal()  # 视频自然播放完毕（不是被用户停止）
 
     def __init__(self, video_path, detector, enable_features, manual_params=None,
                  detect_hz=1, ais_reader=None, target_mmsi=None):
@@ -44,16 +46,45 @@ class VideoProcessThread(QThread):
         self._should_seek = False
         self.fps = 30  # 默认30fps
         self._stop_ocr_threads = False  # 控制后台OCR线程的停止信号
+        #: 视频是否**自然播放完毕**（播到片尾）。播完不再自动重播。
+        self.playback_finished = False
+        #: 最后一帧显示画面（播完时保留画面，不刷成黑屏）
+        self._last_display_frame = None
+        # ── 播完后的"可拖动"状态（第二十七轮）────────────────────
+        #
+        # 播完之后线程**不退出**，而是停在"片尾待命"状态：
+        # 用户把进度条拖回中间 → :meth:`seek_to_frame` 唤醒线程 →
+        # 线程跳到那一帧继续播，暂停/播放等控制重新可用。
+        #
+        # 以前播完就 ``break`` 出循环、线程退出、按钮全被禁用，
+        # 于是"往回拖进度条看看"这件事彻底做不到。
+        self._finished_event = threading.Event()
+        #: 播完信号是否已经发过（防止重复发）
+        self._finished_notified = False
 
-        # ── 检测节流（按**墙钟**而不是帧号）──
+        # ── 检测节流（按**视频时间**，墙钟只作兜底）──
         #
         # 以前是"每 N 帧检测一次"，N = fps / detect_hz。视频卡顿时帧率会掉，
         # 于是实际检测频率反而变高，检测线程和播放线程抢 CPU，
         # 画面越播越卡（用户看到的"电脑卡"）。
-        # 改成按墙钟计时后，检测频率就是配置的 detect_hz，
+        #
+        # 改成按**墙钟**计时后，检测频率就是配置的 detect_hz，
         # 无论机器快慢都一致，播放永远有富余算力。
+        #
+        # **第三十轮修正**：墙钟基准算出来的"每秒几次"是**真实世界**的每秒，
+        # 不是**视频内容**的每秒。逐帧渲染 + 图像增强把播放拖到
+        # **0.3~0.5 倍速**，于是 60 s 的视频实际要跑 150~250 s 墙钟 ——
+        # 1 Hz 照样产出 70~135 条样本（用户实测 70+，
+        # 详见 docs/整理说明.md §三十九）。
+        # 用户设的是"**每秒检测几次**"，那就必须按**视频时间**算：
+        # 每 1 s **视频内容**检测一次 → 60 s 视频 ≈ 60 条样本。
+        #
+        # 墙钟保留作**兜底**：个别编码器的 CAP_PROP_POS_MSEC 恒为 0，
+        # 那种情况下视频时间不可用，退回墙钟节流
+        # （宁可慢，也不能退化成"每帧都检测"）。
         self._detect_min_interval_sec = 1.0 / max(float(detect_hz), 0.1)
-        self._last_detect_done_at = 0.0   # 上一次检测**结束**的时刻（墙钟）
+        self._last_detect_done_at = 0.0   # 上一次检测**结束**的时刻（墙钟，兜底用）
+        self._last_detect_video_sec = -1.0  # 上一次检测触发时的**视频时间**（秒）
         self._force_detect = False        # 改了检测框等情况要立刻重检
 
         # ── 异步 OCR 缓存与状态 ────────────────────────────
@@ -133,6 +164,7 @@ class VideoProcessThread(QThread):
 
                 # 处理跳转请求
                 # （拖到最开头要能回到第 0 帧，所以这里不能拿帧号当"有没有跳转"的判据）
+                seeked = False
                 if self._should_seek:
                     cap.set(cv2.CAP_PROP_POS_FRAMES, self.target_frame)
                     frame_idx = self.target_frame
@@ -146,16 +178,41 @@ class VideoProcessThread(QThread):
                     self._last_ocr_sec = -999.0
                     self._param_miss_counts = {}
 
+                    # 视频时间被跳过了，节流基准必须重置，
+                    # 否则"往回拖"之后 `current_sec - _last_detect_video_sec`
+                    # 会变成负数 —— 之后整整一段视频都不再触发检测。
+                    self._last_detect_video_sec = -1.0
+
                     self._should_seek = False
                     self.target_frame = 0
+                    seeked = True
 
                 # 检查暂停状态（同时检查is_running，确保暂停时也能响应停止请求）
                 if self.pause:
                     if not self.is_running:
                         break
 
+                    if seeked:
+                        # **暂停状态下跳转**：读出目标帧并渲染一次，
+                        # 但**保持暂停**（画面停在跳转后的那一帧）。
+                        #
+                        # 以前这里直接 continue，把跳转"吃掉"了 ——
+                        # 画面还停在跳转前那一帧，非得等用户按播放才跳过去，
+                        # 于是"暂停 + 拖进度条"看起来像是没反应。
+                        ret, frame = cap.read()
+                        if not ret:
+                            # 跳到了末尾之后：保持暂停，画面不动
+                            QThread.msleep(50)
+                            start_real_time = time.time()
+                            start_frame_idx = frame_idx
+                            continue
+                        # 帧号与播放路径保持一致（cap.read() 取的是第 target 帧）
+                        frame_idx += 1
+                        self.frame_count = frame_idx
+                        self._current_raw_frame = frame
+                        goto_render = True
                     # 暂停期间如果点击了增强功能，则允许重新渲染当前帧
-                    if self._should_refresh and self._current_raw_frame is not None:
+                    elif self._should_refresh and self._current_raw_frame is not None:
                         self._should_refresh = False
                         # 跳出暂停等待，去执行下方的"渲染与增强"逻辑
                         frame = self._current_raw_frame.copy()
@@ -175,18 +232,30 @@ class VideoProcessThread(QThread):
                 if not goto_render:
                     ret, frame = cap.read()
                     if not ret:
-                        # 视频结束，重新开始（循环播放）
-                        cap.release()
-                        cap = cv2.VideoCapture(self.video_path)
-                        if not cap.isOpened():
+                        # 视频播放完毕 —— **不再自动从头重播**。
+                        #
+                        # 以前这里是"重新开始（循环播放）"：同一个视频播完
+                        # 自动从头再来一遍，检测也把同一段画面重算一遍，
+                        # 超高事件记录里于是出现成片的重复记录。
+                        #
+                        # 第二十七轮：播完之后**线程不退出**，而是停在
+                        # "片尾待命"状态 —— 用户把进度条拖回中间，
+                        # 线程就跳过去继续播，暂停/播放等控制也重新可用。
+                        # （以前这里直接 break，线程退出、按钮全被禁用，
+                        #  "往回拖进度条看看"这件事根本做不到。）
+                        self.playback_finished = True
+                        self._notify_playback_finished()
+                        # 等到"用户拖了进度条"或"用户按了停止"再醒
+                        self._finished_event.clear()
+                        if not self.is_running:
                             break
-                        frame_idx = 0
-                        self._height_buffers = {}  # 清空高度缓冲
-                        self._current_avg_heights = {}
-                        # 重启视频时重置 OCR 计时器，否则 current_sec - last_ocr_sec 会是负数，导致不再触发 OCR
-                        self._last_ocr_sec = -999.0
-                        start_real_time = time.time()
-                        start_frame_idx = 0
+                        self._finished_event.wait()
+                        self._finished_event.clear()
+                        if not self.is_running:
+                            break
+                        # 被唤醒 = 用户拖了进度条 → 回到循环顶部处理跳转
+                        self.playback_finished = False
+                        self._finished_notified = False
                         continue
 
                     frame_idx += 1
@@ -209,12 +278,34 @@ class VideoProcessThread(QThread):
                     # OCR 只读不改原帧，直接传引用，省掉一次整帧拷贝
                     self._trigger_async_ocr(frame, cap_pos_msec=current_msec)
 
-                # 每指定帧数才进行检测，但第一帧总是检测
-                should_detect = (time.time() - self._last_detect_done_at
-                                 >= self._detect_min_interval_sec)
+                # ── 检测节流：基准是**视频时间** ──────────────────
+                #
+                # 每隔 `1/detect_hz` 秒**视频内容**才检测一次。
+                # 视频时间取自 CAP_PROP_POS_MSEC（与画面内容同步，
+                # 播放多慢都不影响"每秒检测几次"的语义）。
+                #
+                # 视频时间不可用（部分编码器 POS_MSEC 恒为 0）时
+                # 退回墙钟节流，保证"绝不每帧都检测"。
+                _interval = self._detect_min_interval_sec
+                if current_msec > 0:
+                    if self._last_detect_video_sec < 0:
+                        should_detect = True          # 首帧总是检测
+                    else:
+                        should_detect = (current_sec - self._last_detect_video_sec
+                                         >= _interval)
+                else:
+                    should_detect = (time.time() - self._last_detect_done_at
+                                     >= _interval)
 
                 if (should_detect or self._force_detect) and not self._detect_running:
                     self._force_detect = False
+                    # 触发时就把视频时间记下来：
+                    # 节流基准是"上一次**触发**时刻"，
+                    # 而不是"上一次检测结束时刻"——
+                    # 后者会把单次检测的耗时也叠加进间隔，
+                    # 实测频率会明显低于配置值。
+                    if current_msec > 0:
+                        self._last_detect_video_sec = current_sec
                     self._trigger_async_detect(frame.copy(), frame_idx, current_msec)
 
                 # 对所有帧（无论是发送给检测还是仅仅显示），使用当前 frame 和 _last_ships_info 渲染
@@ -301,6 +392,7 @@ class VideoProcessThread(QThread):
                 # 现在始终使用当前视频流处理后的 display_frame
 
                 # 发送非检测帧信号（如果正好刚刚 dispatched detect，也是作为非检测帧先显示生图）
+                self._last_display_frame = display_frame
                 self.frame_signal.emit(display_frame, updated_params, self._last_ships_info, {}, False)
                 self.detect_signal.emit(frame_idx, self.total_frames, False)
 
@@ -322,6 +414,13 @@ class VideoProcessThread(QThread):
             self.error_signal.emit(f"视频处理错误: {str(e)}")
             print(f"视频处理错误: {e}")
         finally:
+            # 0. 线程退出时必须把"自己还在跑"的标志清掉
+            #
+            # 第二十六轮修的 bug：自然播完后 ``is_running`` 一直是 True，
+            # "视频已经结束"这件事在状态上完全看不出来，
+            # 后面所有"当前是不是视频场景"的判断都会算错。
+            self.is_running = False
+
             # 1. 在释放之前，先获取并保存宽和高
             w, h = 640, 480
 
@@ -340,7 +439,31 @@ class VideoProcessThread(QThread):
             empty_frame = np.zeros((h, w, 3), dtype=np.uint8)
 
             # 4. 发送信号
-            self.frame_signal.emit(empty_frame, {}, [], {}, False)
+            #
+            # 自然播完时**保留最后一帧**（不要刷成黑屏）：
+            # 黑屏是"用户按了停止"的语义，播完应当停在最后一帧上，
+            # 方便用户直接核对结果。
+            if self.playback_finished and self._last_display_frame is not None:
+                self.frame_signal.emit(self._last_display_frame, {}, [], {}, False)
+                if not self._finished_notified:
+                    self._finished_notified = True
+                    self.finished_signal.emit()
+            else:
+                self.frame_signal.emit(empty_frame, {}, [], {}, False)
+
+    # ------------------------------------------------------------------
+    def _notify_playback_finished(self):
+        """播完时通知界面：补发最后一帧 + 发一次"播完"信号
+
+        第二十七轮：播完不再结束会话，线程停在"片尾待命"，
+        界面据此把暂停/停止按钮恢复可用、允许拖动进度条。
+        """
+        if self._finished_notified:
+            return
+        self._finished_notified = True
+        if self._last_display_frame is not None:
+            self.frame_signal.emit(self._last_display_frame, {}, [], {}, False)
+        self.finished_signal.emit()
 
     # ------------------------------------------------------------------
     def _trigger_async_ocr(self, frame_copy, cap_pos_msec=0):
@@ -411,6 +534,12 @@ class VideoProcessThread(QThread):
     def _trigger_async_detect(self, frame_copy, frame_idx, current_msec):
         """异步执行船舶检测（YOLO+图像增强），不阻塞主视频流播放"""
         import threading
+
+        # "正在检测"标志必须在这里（**调用方线程**）置位：
+        # 原来是在 worker 线程里置的，主循环下一帧就可能看到 False，
+        # 于是**同一个检测被并发触发两次** ——
+        # 两次检测各自写一条样本，样本数凭空翻倍。
+        self._detect_running = True
 
         def worker():
             try:
@@ -561,15 +690,47 @@ class VideoProcessThread(QThread):
     # ------------------------------------------------------------------
     def stop(self):
         self.is_running = False
+        # 唤醒"片尾待命"的线程（第二十七轮）：否则它会一直卡在 wait() 上，
+        # 线程退不出来，视频文件也一直占着。
+        self._finished_event.set()
 
     def toggle_pause(self):
         self.pause = not self.pause
 
-    def seek_to_frame(self, frame_number):
-        """跳转到指定帧"""
+    def seek_to_frame(self, frame_number, resume=None):
+        """跳转到指定帧
+
+        :param frame_number: 目标帧号
+        :param resume: 跳转后是否**继续播放**。
+
+            · ``None``（默认）：**由线程自己的状态决定** ——
+              正在播 → 跳过去接着播；已经播完（片尾待命）→ 跳过去但
+              **保持暂停**，用户点「播放」才继续；
+            · ``True`` / ``False``：显式指定（界面层用得上）。
+
+            第二十九轮需求1：以前这两种场景走的是**同一条路** ——
+            拖动释放时无条件把 ``pause`` 恢复成"拖动前的值"。
+            可"播完之后"线程并没有处于"暂停"状态（它是自然播完、
+            停在片尾待命），于是 ``pause`` 被恢复成 ``False``，
+            线程一被唤醒就直接往下播 —— 用户明明只想"往回看看"，
+            画面却自己动了起来。
+
+            修法：把"播完"单独记成一个状态，跳转时按状态决定去留；
+            并且**先置好 pause 再唤醒线程** —— 唤醒与置位之间存在
+            竞态，顺序反了线程可能在看到 ``pause=True`` 之前就开始播。
+        """
+        if resume is None:
+            # 默认：正在播就续播，已经播完就保持暂停
+            resume = not bool(self.playback_finished)
         self.target_frame = frame_number
         self._should_seek = True
         self._should_refresh = True  # 跳转后强制刷新一次画面
+        if not resume:
+            # 顺序要紧：先置 pause，再唤醒（否则线程可能抢先开播）
+            self.pause = True
+        # 第二十七轮：播完之后线程停在"片尾待命"，这里把它唤醒 ——
+        # 拖动进度条 = 跳回那一段（播完后默认**保持暂停**，由用户点播放继续）。
+        self._finished_event.set()
 
     def refresh(self):
         """手动请求刷新当前画面（用于暂停时切换增强效果）"""

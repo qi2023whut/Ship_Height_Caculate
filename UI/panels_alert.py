@@ -8,7 +8,7 @@
 2. **定等级**：每一档用**绝对高度**触发（净空 30 m → 一级 25 / 二级 28 / 三级 30），
    可以在表里逐档改成现场要的高度
 3. **配预警**：联系人（姓名/电话/关注等级）
-4. **看记录**：所有超高事件按时间倒序列出，可复位（确认）、可导出 CSV
+4. **看记录**：所有超高事件按时间倒序列出，可标记为已处理、可导出 CSV
 
 记录只留"那一刻发生了什么"的轻量字段（时间、MMSI、高度、等级、来源文件路径），
 **不存图片快照** —— 视频逐帧截图会迅速吃光内存，需要回看时按
@@ -42,12 +42,21 @@ def _mk_table(headers: List[str], stretch_col: Optional[int] = None) -> QTableWi
 
     列宽策略：按内容自适应，只有指定的那一列拉伸占满剩余宽度。
     不用 ``setStretchLastSection(True)`` —— 它会覆盖最后一列的
-    ResizeToContents，把"已复位"这种短列拉成一大片空白。
+    ResizeToContents，把"已处理"这种短列拉成一大片空白。
     """
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.setSelectionBehavior(QAbstractItemView.SelectRows)
-    table.setSelectionMode(QAbstractItemView.SingleSelection)
+    # **多选**。
+    #
+    # 第三十二轮之前这里是 SingleSelection：界面上写着「处理选中」「删除选中」，
+    # 提示语也是"选中的**这几条**"，但单选模式下用户按住 Ctrl 再点另一行，
+    # Qt 会把上一行的选择清掉 —— 最后永远只有一行被处理，
+    # 用户看到的就是"我选了好几条，处理完还有几条没处理"。
+    #
+    # 事件表是多行记录表，"处理选中 / 删除选中"这两个按钮也都是复数语义，
+    # 所以必须给 ExtendedSelection（Ctrl 加选、Shift 连选）。
+    table.setSelectionMode(QAbstractItemView.ExtendedSelection)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     table.setAlternatingRowColors(True)
     table.verticalHeader().setVisible(False)
@@ -128,9 +137,18 @@ class AlertPanel(QWidget):
         super().__init__(parent)
         self.db_manager = db_manager
         self.config: BridgeAlertConfig = BridgeAlertConfig.load()
+        #: **尚未入库**的事件缓冲。
+        #:
+        #: 第三十三轮起这里只放"还没写进数据库"的事件；一旦入库成功，
+        #: 那条记录就从缓冲里删掉 —— 数据库成为**唯一**事实来源。
+        #:
+        #: 以前这里是"所有收到过的事件"，数据库里删掉的记录会从这份缓冲里
+        #: **复活**（界面上看着像没删掉），而且复活的那一行还没有主键，
+        #: 后面"处理选中"会按时间乱匹配、处理到别的记录上去。
         self._events: List[Dict[str, Any]] = []
         self._rows: List[Dict[str, Any]] = []   # 最近一次查询结果（导出用）
         self._session_id: str = ''              # 当前检测会话号（「本次会话」筛选用）
+        self._last_op_note: str = ''            # 最近一次批量操作的结果提示
 
         self._build_ui()
         self._apply_config_to_ui()
@@ -156,17 +174,17 @@ class AlertPanel(QWidget):
         self.banner.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         banner_row.addWidget(self.banner, 1)
 
-        # 复位（= 值班确认）按钮：只针对"超高船舶"这一类记录，
+        # 「全部处理」按钮：只针对"超高船舶"这一类记录，
         # 不再承担"清空全部跟踪状态"之类的通用职责。
         #
-        # 按钮文案用「全部确认」而不是「复位」：这里的"复位"是
-        # *把事件标记为已处理*，不是把程序状态复位，用词统一后
-        # 用户一眼能看懂点下去会发生什么。
-        self.banner_reset_btn = QPushButton("全部确认")
+        # 文案统一用「处理」而不是「确认」/「复位」：用户反馈"确认"
+        # 与"已处理"两个词混用、看不出点下去会发生什么，
+        # 这里全流程只保留「处理」一个动词。
+        self.banner_reset_btn = QPushButton("全部处理")
         self.banner_reset_btn.setProperty("variant", "secondary")
         self.banner_reset_btn.setToolTip(
-            "把当前所有「待处理」的超高事件标记为已处理（值班确认）。\n"
-            "只改状态、不删记录；误操作可用「清空已处理」删掉。")
+            "把当前所有「待处理」的超高事件标记为已处理。\n"
+            "只改状态、不删记录；误操作可用「删除已处理」删掉。")
         self.banner_reset_btn.clicked.connect(self._on_acknowledge_all)
         banner_row.addWidget(self.banner_reset_btn)
         root.addLayout(banner_row)
@@ -251,16 +269,6 @@ class AlertPanel(QWidget):
 
         root.addLayout(top_row)
 
-        # ---- 等级说明 ----
-        level_hint = QLabel(
-            '等级按「绝对高度」判定：实测高度达到哪一档的触发高度，就报哪一档'
-            '（取满足条件的最严重一档）。'
-            '例如净空 30 m、一级 25 m / 二级 28 m / 三级 30 m 时，'
-            '测得 28.4 m 报二级，测得 31 m 报三级。')
-        level_hint.setProperty("role", "caption")
-        level_hint.setWordWrap(True)
-        root.addWidget(level_hint)
-
         # ---- 事件列表 ----
         event_group = QGroupBox("超高事件记录")
         e_lay = QVBoxLayout(event_group)
@@ -276,10 +284,10 @@ class AlertPanel(QWidget):
 
         filter_row.addWidget(QLabel("MMSI:"))
         self.filter_mmsi = QLineEdit()
-        self.filter_mmsi.setPlaceholderText("前缀匹配，留空为全部")
+        self.filter_mmsi.setPlaceholderText("精确匹配，留空为全部")
         self.filter_mmsi.setClearButtonEnabled(True)
         self.filter_mmsi.setMaximumWidth(scale_px(160))
-        self.filter_mmsi.textChanged.connect(self.refresh)
+        self.filter_mmsi.textChanged.connect(self._on_filters_changed)
         filter_row.addWidget(self.filter_mmsi)
 
         filter_row.addWidget(QLabel("等级:"))
@@ -287,11 +295,11 @@ class AlertPanel(QWidget):
         # 选项**不写死**：等 _refresh_level_choices() 按用户当前配置的
         # 等级表来填（建了几级就有几级，删了一级就少一级）。
         self.filter_level.addItem("全部", "")
-        self.filter_level.currentIndexChanged.connect(self.refresh)
+        self.filter_level.currentIndexChanged.connect(self._on_filters_changed)
         filter_row.addWidget(self.filter_level)
 
         self.filter_pending_only = QCheckBox("只看待处理")
-        self.filter_pending_only.toggled.connect(self.refresh)
+        self.filter_pending_only.toggled.connect(self._on_filters_changed)
         filter_row.addWidget(self.filter_pending_only)
 
         filter_row.addStretch()
@@ -309,12 +317,12 @@ class AlertPanel(QWidget):
         self.filter_source.addItem("全部", "")
         self.filter_source.addItem("图片", "image")
         self.filter_source.addItem("视频", "video")
-        self.filter_source.currentIndexChanged.connect(self.refresh)
+        self.filter_source.currentIndexChanged.connect(self._on_filters_changed)
         filter_row2.addWidget(self.filter_source)
 
         self.filter_session_only = QCheckBox("本次会话")
         self.filter_session_only.setToolTip("只看当前这次检测产生的事件")
-        self.filter_session_only.toggled.connect(self.refresh)
+        self.filter_session_only.toggled.connect(self._on_filters_changed)
         filter_row2.addWidget(self.filter_session_only)
 
         filter_row2.addWidget(QLabel("时间:"))
@@ -322,7 +330,7 @@ class AlertPanel(QWidget):
         for text, days in (("全部", -1), ("今天", 0), ("最近 7 天", 7),
                            ("最近 30 天", 30), ("最近 90 天", 90)):
             self.filter_range.addItem(text, days)
-        self.filter_range.currentIndexChanged.connect(self.refresh)
+        self.filter_range.currentIndexChanged.connect(self._on_filters_changed)
         filter_row2.addWidget(self.filter_range)
 
         self.filter_reset_btn = QPushButton("重置条件")
@@ -359,31 +367,22 @@ class AlertPanel(QWidget):
         self.event_table.setSortingEnabled(True)
         e_lay.addWidget(self.event_table)
 
-        # 「复位」到底怎么用 —— 在事件表上方明说，省得用户猜。
-        ack_hint = QLabel(
-            '事件产生后默认是「待处理」，会一直计入上方的待处理统计。'
-            '「确认」＝值班人员已经核实并处理了该船，事件被标记为「已处理」'
-            '（数据库里只改状态，不删记录，可随时导出回看）。'
-            '「清空已处理」才会真正把已确认的记录从数据库删除。')
-        ack_hint.setProperty("role", "caption")
-        ack_hint.setWordWrap(True)
-        e_lay.addWidget(ack_hint)
-
+        # 操作按钮行
         e_btn = QHBoxLayout()
-        self.ack_btn = QPushButton("确认选中")
+        self.ack_btn = QPushButton("处理选中")
         self.ack_btn.setToolTip("把选中的超高事件标记为已处理（不再计入待处理数）")
         self.ack_btn.clicked.connect(self._on_acknowledge)
         self.delete_btn = QPushButton("删除选中")
         self.delete_btn.setProperty("variant", "danger")
         self.delete_btn.setToolTip("彻底删除选中的这几条超高事件记录（不可恢复）")
         self.delete_btn.clicked.connect(self._on_delete_selected)
-        self.ack_all_btn = QPushButton("全部确认")
+        self.ack_all_btn = QPushButton("全部处理")
         self.ack_all_btn.setToolTip("把当前筛选条件下的全部未处理事件标记为已处理")
         self.ack_all_btn.clicked.connect(self._on_acknowledge_all)
         self.export_btn = QPushButton("导出 CSV")
         self.export_btn.setToolTip("导出当前筛选条件下的全部事件（含来源文件、帧号等完整字段）")
         self.export_btn.clicked.connect(self.export_csv)
-        self.clear_btn = QPushButton("清空已处理")
+        self.clear_btn = QPushButton("删除已处理")
         self.clear_btn.setToolTip("彻底删除当前筛选条件下的已处理记录（不可恢复）")
         self.clear_btn.clicked.connect(self._on_clear)
         for b in (self.ack_btn, self.delete_btn, self.ack_all_btn,
@@ -598,16 +597,29 @@ class AlertPanel(QWidget):
         :param event: 事件字典（键名与数据库列一致）
         """
         try:
-            self._events.append(dict(event))
+            record = dict(event)
         except Exception:
             return
+        # 缓冲里只留"还没入库"的；入库成功后立刻从缓冲里删掉，
+        # 数据库就是唯一事实来源（否则删掉的记录会"复活"）。
+        record['_persisted_id'] = 0
+        self._events.append(record)
 
         # 落库（只存时刻信息，不存图片）
         if self.db_manager is not None:
             try:
-                self.db_manager.insert_over_height_event(event)
+                new_id = int(self.db_manager.insert_over_height_event(record) or 0)
             except Exception as exc:
                 print(f"[预警] 事件入库失败: {exc}")
+                new_id = 0
+            if new_id > 0:
+                record['_persisted_id'] = new_id
+                # 已入库 → 从缓冲里移除（按**对象身份**移除，不用 ==，
+                # 否则两条内容完全一样的事件会被误删）
+                for i, item in enumerate(self._events):
+                    if item is record:
+                        del self._events[i]
+                        break
 
         level = str(event.get('alert_level', '') or '') or self.config.first_level()
         height = float(event.get('height_m', 0.0) or 0.0)
@@ -688,6 +700,11 @@ class AlertPanel(QWidget):
             kwargs['since'] = since.strftime('%Y-%m-%d 00:00:00')
         return kwargs
 
+    def _on_filters_changed(self) -> None:
+        """筛选条件变了 → 清掉上一次操作提示并重新载入"""
+        self._last_op_note = ''
+        self.refresh()
+
     def _on_reset_filters(self) -> None:
         """重置所有筛选条件"""
         self.filter_mmsi.blockSignals(True)
@@ -728,8 +745,14 @@ class AlertPanel(QWidget):
                 # "还有多少条" 一起算错。
                 total = int(self.db_manager.count_over_height_events(
                     **count_filters))
+                # 待处理数必须**在当前筛选条件之上**再加一条 acknowledged=0。
+                # 这里要把 count_filters 里的 acknowledged 摘掉再显式传，
+                # 否则同一个关键字传两次 → TypeError → except 把 rows 清空
+                # （用户看到的现象是"勾选只看待处理，事件记录里就没数据了"）。
+                pending_filters = {k: v for k, v in count_filters.items()
+                                   if k != 'acknowledged'}
                 pending_total = int(self.db_manager.count_over_height_events(
-                    acknowledged=0, **count_filters))
+                    acknowledged=0, **pending_filters))
             except Exception as exc:
                 print(f"[预警] 读取事件失败: {exc}")
                 rows = []
@@ -742,15 +765,32 @@ class AlertPanel(QWidget):
 
         # 内存里尚未入库的也要能看到，但**必须同样过筛**，
         # 否则"只看待处理""限定等级"时仍会冒出不该显示的记录。
+        #
+        # 第三十三轮：缓冲里只可能有"还没写进数据库"的事件
+        # （入库成功的当场就从缓冲里删掉了），所以这里不会出现
+        # "库里已经删掉的记录又冒出来"的情况。
         local = self._filter_local(self._events, filters)
         known = {self._event_key(r) for r in rows}
+        extra: List[Dict[str, Any]] = []
         for ev in local:
             key = self._event_key(ev)
             if key not in known:
-                rows.insert(0, ev)
+                extra.append(ev)
                 known.add(key)
-                total += 1
-                pending_total += 0 if int(ev.get('acknowledged', 0) or 0) else 1
+        if extra:
+            # 新的在最前面（表本身按时间倒序）
+            rows = extra + rows
+            total += len(extra)
+            pending_total += sum(
+                1 for r in extra if not int(r.get('acknowledged', 0) or 0))
+        # 与查询条数保持一致：limit 是"最多显示多少条"
+        limit = filters.get('limit')
+        try:
+            cap = int(limit) if limit else 0
+        except (TypeError, ValueError):
+            cap = 0
+        if cap > 0 and len(rows) > cap:
+            rows = rows[:cap]
 
         self._rows = rows
 
@@ -770,14 +810,14 @@ class AlertPanel(QWidget):
                 f"{float(r.get('level_threshold_m', 0) or 0):.2f}",
                 f"{float(r.get('threshold_m', 0) or 0):.2f}",
                 level,
-                str(r.get('source_type', '')),
+                self._source_label(r.get('source_type', '')),
                 f"{float(r.get('distance_m', 0) or 0):.0f}",
                 '是' if ack else '否',
                 str(r.get('detected_at', '') or '--'),
             ]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
-                # 第 0 列记录数据库主键，复位时按 id 精确定位，
+                # 第 0 列记录数据库主键，处理时按 id 精确定位，
                 # 不用"时间相同就算同一条"这种会撞车的方式
                 if col == 0:
                     try:
@@ -804,6 +844,23 @@ class AlertPanel(QWidget):
         self._update_stat(rows, total, pending_total)
 
     @staticmethod
+    def _source_label(source_type: Any) -> str:
+        """
+        来源列的中文显示
+
+        表里存的是 'image' / 'video'，界面上一直直接显示这两个英文，
+        而筛选下拉写的是「图片 / 视频」—— 同一列两种说法，
+        用户按"视频"筛完再在表里找 'video'，很容易以为筛错了
+        （第三十三轮用户反馈"检索还是有几条不对"）。
+        """
+        src = str(source_type or '').strip().lower()
+        if src == 'image':
+            return '图片'
+        if src == 'video':
+            return '视频'
+        return src or '--'
+
+    @staticmethod
     def _event_key(ev: Dict[str, Any]) -> str:
         """
         事件去重键
@@ -826,7 +883,10 @@ class AlertPanel(QWidget):
         out = list(rows)
         mmsi = filters.get('mmsi')
         if mmsi:
-            out = [r for r in out if str(r.get('mmsi', '')).startswith(str(mmsi))]
+            # 精确匹配：与数据库查询口径一致。
+            # 原来用的是 startswith（"413" 能带出 413289060），
+            # 用户输入一个不相关的 MMSI 却仍能检索到别人的船。
+            out = [r for r in out if str(r.get('mmsi', '') or '') == str(mmsi)]
         level = filters.get('alert_level')
         if level:
             out = [r for r in out if str(r.get('alert_level', '')) == str(level)]
@@ -878,6 +938,12 @@ class AlertPanel(QWidget):
                 f'　|　最高 {max_height:.2f} m，最大超阈 {max_ratio:.2f} 倍')
         if level_bits:
             text += f'　|　{level_bits}'
+        # 最近一次操作的结果也要看得见 ——
+        # 以前点完「处理选中」界面**一点变化都没有**，
+        # 用户只能猜是不是没生效（第三十三轮用户反馈）。
+        note = str(getattr(self, '_last_op_note', '') or '')
+        if note:
+            text += f'　|　{note}'
         self.stat_label.setText(text)
         # 文字变长后折行数会变，重新计算高度并让布局重排，
         # 否则第二行会被裁掉。
@@ -896,33 +962,166 @@ class AlertPanel(QWidget):
         lbl.updateGeometry()
 
     def _on_acknowledge(self) -> None:
-        """复位选中的事件（按数据库主键精确定位）"""
-        rows = {i.row() for i in self.event_table.selectedIndexes()}
+        """
+        把选中的事件标记为已处理（按数据库主键精确定位）
+
+        第三十三轮重写。原来有三个问题：
+
+        1. 整个循环包在一个 try 里 —— **任何一行**出错，后面的行就全都不处理，
+           而且只在控制台 print，界面上一点提示都没有
+           （用户看到的现象就是"处理选中总有几条没处理"）。
+        2. 没有主键的行（还没入库）走的是"按 event_time 找第一条"回退匹配。
+           event_time 只到**秒**，1 Hz 检测时同一秒可能有好几条事件，
+           于是会处理到**别的记录**上去。
+        3. 事件表是单选模式，用户根本选不中多行。
+        """
+        rows = sorted({i.row() for i in self.event_table.selectedIndexes()})
         if not rows:
-            QMessageBox.information(self, "超限预警", "请先选中要复位的事件。")
+            QMessageBox.information(self, "超限预警", "请先选中要处理的事件。")
             return
-        if self.db_manager is not None:
+
+        done = 0            # 已处理（写进库并生效）
+        local_only = 0      # 还没入库，只能在本机标记
+        failed: List[str] = []   # 失败的行（附时间 + 船号，便于用户定位）
+        local_notes: List[str] = []   # 未入库的行 —— 说清楚原因
+        keys: List[str] = []
+
+        for r in rows:
+            item = self.event_table.item(r, 0)
+            if item is None:
+                continue
+            key = item.data(Qt.UserRole + 1)
+            if key:
+                keys.append(str(key))
+            label = item.text()
             try:
-                for r in rows:
-                    item = self.event_table.item(r, 0)
-                    if item is None:
-                        continue
-                    event_id = int(item.data(Qt.UserRole) or 0)
-                    if event_id <= 0:
-                        # 没有 id（内存记录）→ 退回按时间 + MMSI 匹配
-                        self._ack_by_key(item.text())
-                        continue
-                    self.db_manager.acknowledge_over_height_events(event_id)
+                event_id = int(item.data(Qt.UserRole) or 0)
+            except (TypeError, ValueError):
+                event_id = 0
+            try:
+                if event_id <= 0 and self.db_manager is not None:
+                    # 没有主键 → 按**完整事件键**回查（不是只按时间），
+                    # 避免处理到同一秒里的另一条记录
+                    event_id = self._lookup_event_id(item)
+                if event_id > 0 and self.db_manager is not None:
+                    changed = int(self.db_manager.acknowledge_over_height_events(
+                        event_id) or 0)
+                    if changed > 0:
+                        done += 1
+                    else:
+                        failed.append(f'{label}（记录已不存在）')
+                else:
+                    # 这条**根本没进库**（入库失败），只能在本机标记。
+                    # 顺带看看库里同船同刻还有几条 —— 如实告诉用户原因，
+                    # 免得用户以为是"处理选中"坏了。
+                    near = self._near_match_count(item)
+                    local_notes.append(
+                        f'{label}（未入库；同船同刻库中另有 {near} 条）'
+                        if near else f'{label}（未入库）')
+                    local_only += 1
             except Exception as exc:
-                print(f"[预警] 复位失败: {exc}")
+                print(f"[预警] 处理失败: {exc}")
+                failed.append(f'{label}（{exc}）')
+
         # 内存副本也要改成"已处理" —— 否则刷新后这一行又变回"待处理"，
         # 待处理计数也跟着对不上
-        keys = set(self._selected_keys())
-        for ev in self._events:
-            if self._event_key(ev) in keys:
-                ev['acknowledged'] = 1
-                ev['ack_time'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        if keys:
+            key_set = set(keys)
+            stamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            for ev in self._events:
+                if self._event_key(ev) in key_set:
+                    ev['acknowledged'] = 1
+                    ev['ack_time'] = stamp
+
+        parts = []
+        if done:
+            parts.append(f'已处理 {done} 条')
+        if local_only:
+            parts.append(f'{local_only} 条未入库（仅在本机标记）')
+        if failed:
+            parts.append(f'{len(failed)} 条失败')
+        self._last_op_note = '；'.join(parts) if parts else '没有可处理的记录'
+        if failed:
+            QMessageBox.warning(
+                self, "超限预警",
+                f'已处理 {done} 条，但有 {len(failed)} 条没能处理：\n'
+                + '\n'.join(failed[:8])
+                + ('\n…' if len(failed) > 8 else ''))
+        elif local_notes:
+            # 不算失败，但要说清楚：这几条压根没进库
+            QMessageBox.information(
+                self, "超限预警",
+                f'已处理 {done} 条。另有 {local_only} 条未入库，'
+                f'只在本机标记（库里没有对应记录）：\n'
+                + '\n'.join(local_notes[:8])
+                + ('\n…' if len(local_notes) > 8 else ''))
         self.refresh()
+
+    def _lookup_event_id(self, item: QTableWidgetItem) -> int:
+        """
+        按完整事件键回查主键（行上没有主键时用）
+
+        事件键 = 会话号 + 事件时刻 + 船号 + 高度 + 帧号。
+        **不能只按事件时刻**：它只到秒，同一秒可能有多条不同的记录。
+
+        **只认完整键，不做"近似匹配"**：
+        界面上没有主键的行，说明这条事件当初**根本没入库**
+        （写库失败）。它在库里没有对应记录，
+        拿"帧号对不上"之类的近似条件去套，
+        套中的必然是**另一条记录** —— 那比不处理更糟
+        （用户点的是这条，库却被标了那条）。
+        这种行只在本机标记，界面会明说"N 条未入库（仅在本机标记）"。
+        """
+        if self.db_manager is None:
+            return 0
+        try:
+            row = self._row_by_key(item)
+            if row is None:
+                return 0
+            return int(self.db_manager.find_over_height_event_id(
+                session_id=str(row.get('session_id', '') or ''),
+                event_time=str(row.get('event_time', '') or ''),
+                mmsi=str(row.get('mmsi', '') or ''),
+                height_m=float(row.get('height_m', 0.0) or 0.0),
+                frame_index=int(row.get('frame_index', 0) or 0)))
+        except Exception as exc:
+            print(f"[预警] 按事件键回查失败: {exc}")
+            return 0
+
+    def _near_match_count(self, item: QTableWidgetItem) -> int:
+        """
+        库里"同船同刻"还有几条记录（给没入库的行做诊断用）
+
+        用户看到"这一条没处理"时，最想知道的是**为什么**。
+        如果库里同船同刻压根一条都没有，说明是这条事件没写进去；
+        如果有，说明是同一秒里的其它事件 —— 界面如实报出来，
+        而不是让用户猜。
+        """
+        if self.db_manager is None:
+            return 0
+        try:
+            row = self._row_by_key(item)
+            if row is None:
+                return 0
+            cands = self.db_manager.find_over_height_event_ids(
+                session_id=str(row.get('session_id', '') or ''),
+                event_time=str(row.get('event_time', '') or ''),
+                mmsi=str(row.get('mmsi', '') or ''),
+                height_m=None, frame_index=None, limit=50)
+            return len(cands)
+        except Exception as exc:
+            print(f"[预警] 近似冲突诊断失败: {exc}")
+            return 0
+
+    def _row_by_key(self, item: QTableWidgetItem) -> Optional[Dict[str, Any]]:
+        """按界面行上的事件键，从当前结果里找出完整的那条记录"""
+        key = item.data(Qt.UserRole + 1)
+        if not key:
+            return None
+        for r in self._rows:
+            if self._event_key(r) == str(key):
+                return r
+        return None
 
     def _selected_keys(self) -> List[str]:
         """取选中行的事件去重键（用于定位内存里的那条记录）"""
@@ -977,32 +1176,33 @@ class AlertPanel(QWidget):
 
         if event_ids and self.db_manager is not None:
             try:
-                self.db_manager.clear_over_height_events(event_ids=event_ids)
+                deleted = int(self.db_manager.clear_over_height_events(
+                    event_ids=event_ids) or 0)
             except Exception as exc:
                 print(f"[预警] 删除失败: {exc}")
+                deleted = 0
+        else:
+            deleted = 0
 
-        # 内存副本一并去掉，否则刷新后它又冒出来（内存里没删，界面照旧显示）
+        # 缓冲里还没入库的那几条也一并去掉，否则刷新后它又冒出来
+        # （内存里没删，界面照旧显示）
+        local_deleted = 0
         if keys:
             key_set = set(keys)
+            before = len(self._events)
             self._events = [ev for ev in self._events
                             if self._event_key(ev) not in key_set]
+            local_deleted = before - len(self._events)
+        self._last_op_note = (f'已删除 {deleted} 条'
+                              + (f'（另有 {local_deleted} 条未入库记录一并清除）'
+                                 if local_deleted else ''))
         self.refresh()
 
-    def _ack_by_key(self, event_time: str) -> None:
-        """按事件时间回退匹配（老数据没有 id 时使用）"""
-        try:
-            for row in self.db_manager.query_over_height_events(limit=2000):
-                if str(row.get('event_time')) == event_time:
-                    self.db_manager.acknowledge_over_height_events(int(row['id']))
-                    return
-        except Exception as exc:
-            print(f"[预警] 复位回退匹配失败: {exc}")
-
     def _on_acknowledge_all(self) -> None:
-        """复位当前筛选条件下的全部未确认事件
+        """把当前筛选条件下的全部未处理事件标记为已处理
 
         "全部"指的是**当前筛选结果里的全部**：MMSI、等级、时间范围都算在内。
-        复位前先把条数告诉用户，避免误操作。
+        处理前先把条数告诉用户，避免误操作。
         """
         if self.db_manager is None:
             self.refresh()
@@ -1010,42 +1210,62 @@ class AlertPanel(QWidget):
 
         filters = self._collect_filters()
         filters.pop('limit', None)
-        # "只看待处理"这个开关对批量复位没有意义（本来就只复位未处理的），
+        # "只看待处理"这个开关对批量处理没有意义（本来就只处理未处理的），
         # 去掉它避免和下面的 acknowledged=0 重复传参。
         filters.pop('acknowledged', None)
-        # 只对待处理的事件做批量复位，已经复位过的没有意义
+        # 只对待处理的事件做批量处理，已经处理过的没有意义
         try:
             count = int(self.db_manager.count_over_height_events(
                 acknowledged=0, **filters))
         except Exception as exc:
-            print(f"[预警] 统计待复位事件失败: {exc}")
+            print(f"[预警] 统计待处理事件失败: {exc}")
             count = 0
 
         if count <= 0:
             QMessageBox.information(
-                self, "超限预警", "当前筛选条件下没有待复位的事件。")
+                self, "超限预警", "当前筛选条件下没有待处理的事件。")
             self.refresh()
             return
 
         answer = QMessageBox.question(
             self, "超限预警",
-            f"将把当前筛选条件下的 {count} 条待处理事件标记为已复位。\n"
+            f"将把当前筛选条件下的 {count} 条待处理事件标记为已处理。\n"
             f"是否继续？",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
 
         try:
-            self.db_manager.acknowledge_over_height_events(**filters)
+            changed = int(self.db_manager.acknowledge_over_height_events(
+                **filters) or 0)
         except Exception as exc:
-            print(f"[预警] 批量复位失败: {exc}")
+            print(f"[预警] 批量处理失败: {exc}")
+            changed = 0
+        # 缓冲里**还没入库**的那几条也要一起标记，
+        # 否则"只看待处理"时它们还会冒出来（库里没有、内存里还是待处理）。
+        local_changed = self._ack_local_matching(filters)
+        self._last_op_note = (f'已处理 {changed} 条'
+                              + (f'，另有 {local_changed} 条未入库记录已在本机标记'
+                                 if local_changed else ''))
         self.banner.setText('未检测到超高船舶')
         self.banner.setProperty('role', 'success')
         self._repolish(self.banner)
         self.refresh()
 
+    def _ack_local_matching(self, filters: Dict[str, Any]) -> int:
+        """把缓冲里符合筛选条件的未入库事件标记为已处理，返回条数"""
+        stamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        n = 0
+        for ev in self._filter_local(self._events, filters):
+            if int(ev.get('acknowledged', 0) or 0):
+                continue
+            ev['acknowledged'] = 1
+            ev['ack_time'] = stamp
+            n += 1
+        return n
+
     def _on_clear(self) -> None:
-        """清空当前筛选条件下的已复位事件记录"""
+        """删除当前筛选条件下的已处理事件记录"""
         if self.db_manager is None:
             self.refresh()
             return
@@ -1056,25 +1276,43 @@ class AlertPanel(QWidget):
             count = int(self.db_manager.count_over_height_events(
                 acknowledged=1, **filters))
         except Exception as exc:
-            print(f"[预警] 统计已复位事件失败: {exc}")
+            print(f"[预警] 统计已处理事件失败: {exc}")
             count = 0
         if count <= 0:
             QMessageBox.information(
-                self, "超限预警", "当前筛选条件下没有已复位的事件记录。")
+                self, "超限预警", "当前筛选条件下没有已处理的事件记录。")
             self.refresh()
             return
         answer = QMessageBox.question(
             self, "超限预警",
-            f"将删除当前筛选条件下的 {count} 条已复位事件记录。\n删除后无法恢复，是否继续？",
+            f"将删除当前筛选条件下的 {count} 条已处理事件记录。\n删除后无法恢复，是否继续？",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
         try:
-            self.db_manager.clear_over_height_events(acknowledged_only=True,
-                                                     **filters)
+            deleted = int(self.db_manager.clear_over_height_events(
+                acknowledged_only=True, **filters) or 0)
         except Exception as exc:
             print(f"[预警] 清理失败: {exc}")
+            deleted = 0
+        # 缓冲里还没入库、但已经被标记成"已处理"的那几条也一并清掉，
+        # 否则它们会在刷新后**复活**（第三十三轮修掉的"删了还在"的根因）。
+        local_deleted = self._drop_local_acknowledged(filters)
+        self._last_op_note = (f'已删除 {deleted} 条'
+                              + (f'（另有 {local_deleted} 条未入库记录一并清除）'
+                                 if local_deleted else ''))
         self.refresh()
+
+    def _drop_local_acknowledged(self, filters: Dict[str, Any]) -> int:
+        """把缓冲里符合筛选条件、且已标记为已处理的未入库事件清掉"""
+        targets = [ev for ev in self._filter_local(self._events, filters)
+                   if int(ev.get('acknowledged', 0) or 0)]
+        if not targets:
+            return 0
+        keys = {self._event_key(ev) for ev in targets}
+        self._events = [ev for ev in self._events
+                        if self._event_key(ev) not in keys]
+        return len(targets)
 
     def export_csv(self) -> None:
         """
@@ -1100,7 +1338,7 @@ class AlertPanel(QWidget):
                 writer = csv.writer(fh)
                 writer.writerow(['时间', '检测时间', 'MMSI', '高度(m)', '阈值(m)',
                                  '超阈(倍)', '等级', '来源类型', '来源文件', '帧号',
-                                 '距离(m)', '置信度', '已复位', '会话', '航迹', '备注'])
+                                 '距离(m)', '置信度', '已处理', '会话', '航迹', '备注'])
                 for r in rows:
                     writer.writerow([
                         r.get('event_time', ''),

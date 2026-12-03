@@ -26,7 +26,10 @@
 现在改为按专利流程真正求出旋转矩阵 R 与平移 t。
 """
 import math
-from typing import Dict, List, Optional, Tuple
+import statistics
+import threading
+from collections import deque
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -85,6 +88,15 @@ class ShipAttitudeErrorCorrector:
         self.last_pose_trusted: bool = False
         self.last_theta_deg: float = 0.0
 
+        # ---- 倾角时序平滑（第二十六轮新增）--------------------------
+        #
+        # 1/cosθ 会放大 θ 的抖动，因此 θ 必须先平滑再进改正式。
+        # 每条航迹维护最近若干帧的 θ 历史，取中位数（抗单帧离群）。
+        self._theta_histories: Dict[Any, deque] = {}
+        self.theta_history_size = 5
+        self.theta_smoothing_enabled = True
+        self._theta_held_count = 0
+
         # 参考帧信息
         self.reference_frame: Optional[np.ndarray] = None
         self.reference_keypoints: Optional[List] = None
@@ -120,6 +132,27 @@ class ShipAttitudeErrorCorrector:
         self._fallback_candidate: Optional[Tuple] = None
         # 见过的最远候选帧距离（即使还没达到远景门限也记下来，用于界面提示）
         self._best_candidate_distance: Optional[float] = None
+        # 见过的**最远且特征点足够**的候选帧距离。
+        # 节流判定用它（而不是 _best_candidate_distance）：
+        # 只有"曾经真的算出过可用特征的最远距离"才算数，
+        # 否则第一帧若特征不足，后续帧会被误判成"不够新"而被跳过。
+        self._best_feature_distance: Optional[float] = None
+        # ---- 候选参考帧取特征的节流（第二十六轮性能优化）--------------
+        #
+        # ORB 的 detectAndCompute 是整条测高链路里最贵的一步（实测 ~0.6 s/帧），
+        # 而本函数算出来的特征只有一个用途 —— 决定"哪一帧当参考帧"。
+        # 远景门限（默认 3 km）之前，只有"明显比已有候选更远"的帧才可能改变结果，
+        # 其余帧的特征算完必然被丢弃 —— 直接跳过即可。
+        #   candidate_distance_margin: 比已有最远候选远多少米才值得重算
+        #   candidate_min_interval:    两次取特征之间的最小调用间隔（次）
+        self.candidate_distance_margin: float = 20.0
+        self.candidate_min_interval: int = 3
+        # 节流总开关（默认开）。关掉即回到"每帧都取特征"的旧行为，
+        # 仅供性能对照实验使用。
+        self.candidate_throttle_enabled: bool = True
+        self._candidate_calls: int = 0
+        self._candidate_orb_calls: int = 0
+        self._candidate_skipped: int = 0
         # 已建立的参考帧是不是"远景帧"（距离 > 门限）
         self.reference_is_far: bool = False
         # 首个远景帧是否已锁定（锁定后不再被后续更近的帧替换）
@@ -148,6 +181,12 @@ class ShipAttitudeErrorCorrector:
         #   * 视频模式 —— 缓存远景帧那一帧的检测结果就是它的检测框。
         # 没有检测框时（拿不到船的位置）退回到反推的 :attr:`_reference_roi`。
         self._reference_ship_box: Optional[Tuple[int, int, int, int]] = None
+        # 参考图里**所有**船的检测框（第二十轮起）：
+        # 参考图侧的角点检测范围不再只看"最靠中间的那一条船"，
+        # 而是覆盖参考帧里检出的全部船 ——
+        # 画面里同时有几条船时，只框一条会让参考图侧的特征点少一半以上，
+        # 匹配数直接掉到十几个（实测 11 个），姿态改正因此被判为不可信。
+        self._reference_ship_boxes: List[Tuple[int, int, int, int]] = []
 
         # 参考图上的**文字/标注区域**掩码（255=是文字，需要排除）
         #
@@ -158,13 +197,26 @@ class ShipAttitudeErrorCorrector:
         # 缓存掩码对应的参考图指纹（换参考图时必须重新算）
         self._ref_text_mask_key = None
 
-        # ---- 角点检测范围（第十一轮）--------------------------------
+        # ---- 角点检测范围（第十一轮 / 第二十二轮）------------------
         #
         # "检测角点的范围是在检测框周围，可以上下左右各扩展一些像素"
         # —— 扩展量用**像素**表示（不再按框尺寸比例放大：小目标会被
         # 比例放大撑成一大片，等于又回到全局检测）。
-        self.roi_expand_px: float = 40.0
-        self.roi_min_side_px: float = 96.0
+        #
+        # 第二十二轮收口：角点检测范围**必须**等于
+        # 「船舶检测框 上下左右各扩展 N 像素」，N 可设置，
+        # 默认与「边缘 ROI 扩展」（分割精化用）同一个数值（12 px）。
+        # 为此把原来的"最小边长 96 px 自动补足"**去掉** ——
+        # 那条规则会把范围撑到远超 N 像素，OSD 文字又被吃进来了。
+        self.roi_expand_px: float = 12.0
+        self.roi_min_side_px: float = 0.0
+
+        # 当前帧（待测画面）的文字/标注区域掩码（255=是文字，需要排除）
+        # 参考图侧有 _ref_text_mask，当前帧侧同样要有一份：
+        # 待测画面上一般也叠着 OSD 文字，不排除掉照样会被当成角点。
+        self._cur_text_mask: Optional[np.ndarray] = None
+        # 缓存掩码对应的当前帧指纹（画面变了必须重算）
+        self._cur_text_mask_key = None
 
         # 参考图侧的 ORB 特征缓存（姿态改正每帧都要匹配，算一次就够）
         self._ref_feat_key = None
@@ -195,6 +247,13 @@ class ShipAttitudeErrorCorrector:
         )
 
         self._orb = None
+        # ORB 的互斥锁：预热线程与检测线程共用同一个 ORB 对象
+        self._orb_lock = threading.Lock()
+        self._orb_warm = False
+        # 裁剪检测时，掩码外接矩形向外扩展的余量（像素）。
+        # OpenCV 的 ORB 会丢弃距离图像边缘 31 px 以内的特征点
+        # （borderSize），余量必须大于它，否则裁剪图边缘的特征会被整片丢掉。
+        self.orb_crop_padding_px: int = 40
 
     # ==================================================================
     # ORB 特征
@@ -202,8 +261,103 @@ class ShipAttitudeErrorCorrector:
     def _get_orb(self):
         """获取 ORB 特征检测器（延迟初始化）"""
         if self._orb is None:
-            self._orb = cv2.ORB_create(nfeatures=1000, scaleFactor=1.2, nlevels=8)
+            # nfeatures 是**整幅图**的特征点上限。
+            # 第二十轮起从 1000 提到 3000：特征检测被掩码限制在船体附近，
+            # 上限太低时"画面里有好几条船 + 船很大"的场景特征点不够，
+            # 匹配数只有十几个（实测 11 个），姿态改正的可信度闸门
+            # （匹配数 ≥ min_matches）直接把它判死。
+            self._orb = cv2.ORB_create(nfeatures=3000, scaleFactor=1.2, nlevels=8)
         return self._orb
+
+    def warmup_orb(self) -> None:
+        """
+        预热 ORB（第二十六轮性能优化）
+
+        实测：进程内**第一次**调用 ``cv2.ORB.detectAndCompute`` 要 ~1.2 s
+        （与图像大小无关 —— 64×64 的小图也是 1.2 s，是 OpenCV 内部
+        一次性初始化）；之后的调用只要 5~40 ms。
+
+        这 1.2 s 若落在视频的第一帧上，用户看到的就是"第一帧卡住 2 秒"。
+        因此在检测器构造时用**后台线程**提前热身，视频线程接手时
+        OpenCV 已经初始化完毕，首帧不再有一次性开销。
+        """
+        try:
+            with self._orb_lock:
+                if self._orb_warm:
+                    return
+                probe = np.zeros((64, 64), dtype=np.uint8)
+                probe[16:48, 16:48] = 255
+                self._get_orb().detectAndCompute(probe, None)
+                self._orb_warm = True
+        except Exception:
+            # 预热失败不影响功能，只是首帧会慢一点
+            pass
+
+    def _detect_orb_features(self, gray: np.ndarray,
+                             mask: Optional[np.ndarray]) -> Tuple:
+        """
+        在掩码限制下检测 ORB 特征（**按掩码区域裁剪**，第二十六轮性能优化）
+
+        关键事实一：OpenCV 的 ORB 即便给了掩码，也依然会在**整幅图**上
+        建金字塔、跑 FAST，掩码只是在最后过滤特征点 ——
+        也就是说"把角点限定在检测框范围内"这件事**一点都不省时间**。
+
+        关键事实二：进程内**第一次**调用 detectAndCompute 要 ~1.2 s
+        （与图像大小无关，是 OpenCV 的一次性初始化），
+        之后的调用才是真实耗时。
+
+        实测（1080p 帧，掩码只留船体所在的 692×200 区域，第二次起算）：
+            整图 + 掩码 → 38 ms
+            裁剪 + 掩码 →  9 ms      （约 4 倍）
+
+        因此这里改成：先把掩码允许区域的**外接矩形**（外扩一圈余量）裁出来，
+        只在小图上检测，再把特征点坐标平移回整图坐标系（下游的匹配 / RANSAC
+        全部用整图坐标，语义不变）。
+
+        **外扩余量是必须的**：OpenCV 的 ORB 在建金字塔时会把距离图像边缘
+        ``borderSize = 31`` 像素以内的特征点全部丢弃。如果裁剪区域正好等于
+        掩码的外接矩形，那么掩码允许的像素几乎全都贴着裁剪图的边缘，
+        结果是**一个特征点都检不出来**（实测：船框区域 145×85，
+        整图检测 175 个点，裁剪检测 0 个点）。
+
+        :param gray: 灰度图
+        :param mask: uint8 掩码（255=允许检测）；None 表示整图检测
+        :return: ``(keypoints, desc)``
+        """
+        if gray is None:
+            return None, None
+        with self._orb_lock:
+            orb = self._get_orb()
+            if mask is None:
+                return orb.detectAndCompute(gray, None)
+
+            ys, xs = np.nonzero(mask)
+            if ys.size == 0:
+                return None, None
+            h, w = gray.shape[:2]
+            # 外扩余量：至少要盖住 ORB 的 borderSize（31），再多留一点
+            pad = self.orb_crop_padding_px
+            x0 = max(0, int(xs.min()) - pad)
+            x1 = min(w - 1, int(xs.max()) + pad)
+            y0 = max(0, int(ys.min()) - pad)
+            y1 = min(h - 1, int(ys.max()) + pad)
+            crop_area = (x1 - x0 + 1) * (y1 - y0 + 1)
+            # 裁剪后没小多少 → 不裁（省掉坐标平移的开销）
+            if crop_area > 0.85 * h * w:
+                return orb.detectAndCompute(gray, mask)
+
+            crop = np.ascontiguousarray(gray[y0:y1 + 1, x0:x1 + 1])
+            crop_mask = np.ascontiguousarray(mask[y0:y1 + 1, x0:x1 + 1])
+            kp, desc = orb.detectAndCompute(crop, crop_mask)
+        if kp is None or len(kp) == 0:
+            return kp, desc
+        # 坐标平移回整图坐标系
+        shifted = [
+            cv2.KeyPoint(float(p.pt[0]) + x0, float(p.pt[1]) + y0,
+                         p.size, p.angle, p.response, p.octave, p.class_id)
+            for p in kp
+        ]
+        return shifted, desc
 
     @staticmethod
     def _to_gray(frame: np.ndarray) -> np.ndarray:
@@ -284,17 +438,43 @@ class ShipAttitudeErrorCorrector:
         return (int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2)))
 
     # ------------------------------------------------------------------
+    def set_roi_expand_px(self, expand_px: float) -> None:
+        """
+        设置角点检测范围（检测框上下左右各向外扩展多少像素）
+
+        第二十二轮交付："角点检测的范围…就在船舶检测框范围之内
+        （上下左右各扩展 N 个像素，N 可设置）"。
+
+        :param expand_px: 扩展像素数；负数按 0 处理
+        """
+        self.roi_expand_px = max(0.0, float(expand_px))
+        # 范围变了 → 当前帧的文字掩码缓存也一并作废
+        self._cur_text_mask = None
+        self._cur_text_mask_key = None
+
+    # ------------------------------------------------------------------
+    def _reference_boxes(self) -> List[Tuple[int, int, int, int]]:
+        """参考图侧参与角点检测的船框（优先用全部船，其次退回单框）"""
+        if self._reference_ship_boxes:
+            return list(self._reference_ship_boxes)
+        if self._reference_ship_box:
+            return [self._reference_ship_box]
+        return []
+
+    # ------------------------------------------------------------------
     def _reference_detection_mask(self, shape) -> Optional[np.ndarray]:
         """
         参考图侧"只在船体附近"的角点检测掩码
 
         = 参考图里船的检测框 + 上下左右各扩展 ``roi_expand_px`` 像素。
+        画面里检出了多条船时，**每一条船都算**（第二十轮起）。
 
         :return: uint8 掩码（255=允许检测）；没有检测框时返回 None
         """
-        if not self._reference_ship_box:
+        boxes = self._reference_boxes()
+        if not boxes:
             return None
-        return self._build_roi_mask(shape, [self._reference_ship_box],
+        return self._build_roi_mask(shape, boxes,
                                     self.roi_expand_px,
                                     self.roi_min_side_px)
 
@@ -434,7 +614,7 @@ class ShipAttitudeErrorCorrector:
         :return: uint8 掩码（255=允许检测）；None 表示全图检测
         """
         roi_mask = None
-        if self._reference_ship_box:
+        if self._reference_boxes():
             roi_mask = self._reference_detection_mask(shape)
         elif self._reference_roi:
             roi_mask = self._build_roi_mask(shape, [self._reference_roi],
@@ -452,6 +632,55 @@ class ShipAttitudeErrorCorrector:
         h, w = shape[:2]
         # 排除文字之后可用区域太小 → 放弃掩码，避免把匹配直接搞失效
         if int((allowed > 0).sum()) < 0.05 * h * w:
+            return roi_mask
+        return allowed
+
+    # ------------------------------------------------------------------
+    def _get_current_text_mask(self, gray_cur: np.ndarray) -> Optional[np.ndarray]:
+        """取（并缓存）当前帧上的文字区域掩码"""
+        key = (gray_cur.shape[:2],
+               int(gray_cur[::16, ::16].sum()),
+               int(gray_cur[::32, ::32].sum()))
+        if self._cur_text_mask is not None and self._cur_text_mask_key == key:
+            return self._cur_text_mask
+        mask = self._detect_text_mask(gray_cur)
+        self._cur_text_mask = mask
+        self._cur_text_mask_key = key
+        return mask
+
+    def _current_detection_mask(self, shape, roi_boxes,
+                                gray_cur: Optional[np.ndarray] = None
+                                ) -> Optional[np.ndarray]:
+        """
+        当前帧（待测画面）侧的特征检测掩码
+
+        交付要求（第二十二轮）："角点检测的范围…就在船舶检测框范围之内
+        （上下左右各扩展 N 个像素，N 可设置）…不得再检测到文字"。
+
+        因此这里的掩码 = （检测框上下左右各扩展 N 像素）∩（非文字区域）。
+        拿不到检测框时退化为"整幅图去掉文字" —— 宁可少几个特征点，
+        也不能把 OSD 文字当成角点。
+
+        :param shape: 图像尺寸 (h, w)
+        :param roi_boxes: 当前帧的检测框列表
+        :param gray_cur: 当前帧灰度图（用于算文字掩码，可为 None）
+        :return: uint8 掩码（255=允许检测）；None 表示不限（整图检测）
+        """
+        h, w = shape[:2]
+        roi_mask = self._build_roi_mask(shape, roi_boxes,
+                                        self.roi_expand_px,
+                                        self.roi_min_side_px)
+        text_mask = None
+        if gray_cur is not None:
+            text_mask = self._get_current_text_mask(gray_cur)
+        if text_mask is None:
+            return roi_mask
+
+        allowed = cv2.bitwise_not(text_mask)
+        if roi_mask is not None:
+            allowed = cv2.bitwise_and(allowed, roi_mask)
+        # 排除文字之后可用区域太小 → 保留区域掩码（宁可特征点少）
+        if int((allowed > 0).sum()) < 0.02 * h * w:
             return roi_mask
         return allowed
 
@@ -568,34 +797,17 @@ class ShipAttitudeErrorCorrector:
                int(gray_ref[::16, ::16].sum()),
                int(gray_ref[::32, ::32].sum()),
                self._reference_roi,
-               self._reference_ship_box)
+               self._reference_ship_box,
+               tuple(self._reference_ship_boxes))
         if self._ref_feat_key == key and self._ref_kp is not None:
             return self._ref_kp, self._ref_desc
-        kp, desc = self._get_orb().detectAndCompute(gray_ref, ref_mask)
+        kp, desc = self._detect_orb_features(gray_ref, ref_mask)
 
-        # ---- 自动锁定的远景帧：特征不足时降级 -------------------------
-        #
-        # 视频里自动缓存的"首个远景帧"里，船在画面中很小，
-        # "船框 ±40 px"这个掩码常常凑不够 ORB 特征点 → 直接判
-        # "特征点不足"，姿态改正与角点显示一起失效。
-        #
-        # 这里降级为"整幅参考图 − 文字掩码"再检一次。
-        # 文字掩膜已经排除了 OSD 笔画，所以降级之后拿到的仍然是
-        # **船体上的真实角点**，不会把文字吃回来。
-        #
-        # 手动载入的参考图**不走**这条降级：第十一轮的契约是
-        # "参考图角点必须落在船框四向扩展区域内"，不能为了凑数破掉。
-        if (desc is None or len(desc) < self.min_matches) \
-                and ref_mask is not None \
-                and str(self.reference_source or '') == 'auto':
-            fallback = self._text_free_mask(gray_ref)
-            if fallback is not None:
-                kp2, desc2 = self._get_orb().detectAndCompute(gray_ref, fallback)
-                if desc2 is not None and len(desc2) >= self.min_matches:
-                    print(f"[姿态] 远景参考帧特征不足（{0 if desc is None else len(desc)}"
-                          f" < {self.min_matches}），已降级为整帧（排除文字）重检，"
-                          f"得到 {len(desc2)} 个特征点")
-                    kp, desc = kp2, desc2
+        # 第二十二轮交付：**不再**降级为"整帧 − 文字掩码"。
+        # 角点检测范围必须是「检测框 上下左右各扩展 N 像素」，
+        # 整帧重检虽然排除了文字，角点仍然落在船框之外 ——
+        # 姿态改正会把框外的海浪/栏杆当成船体特征，改正量随之跑偏。
+        # 特征不够就如实报"特征点不足"。
 
         self._ref_feat_key = key
         self._ref_kp = kp
@@ -603,7 +815,7 @@ class ShipAttitudeErrorCorrector:
         return kp, desc
 
     def _text_free_mask(self, gray_ref: np.ndarray) -> Optional[np.ndarray]:
-        """整幅图去掉文字区域后的掩膜（自动远景参考帧的降级路径用）"""
+        """整幅图去掉文字区域后的掩膜（当前帧没有检测框时的兜底）"""
         text_mask = self._get_reference_text_mask(gray_ref)
         if text_mask is None:
             return None
@@ -650,7 +862,7 @@ class ShipAttitudeErrorCorrector:
             # 掩码把特征点挡没了
             if ref_mask is None:
                 return kp_ref, kp_cur, good, reason
-            if self._reference_ship_box:
+            if self._reference_boxes():
                 # 参考图里船的位置是已知的：退到全图匹配只会把 OSD 文字
                 # 的角点吃回来（正是"角点不正确"的根因），宁可如实报失败
                 return kp_ref, kp_cur, good, reason
@@ -660,7 +872,7 @@ class ShipAttitudeErrorCorrector:
                 gray_ref, gray_cur, cur_mask=cur_mask, ref_mask=None)
             return kp_ref, kp_cur, good, reason
 
-        if self._reference_ship_box:
+        if self._reference_boxes():
             # 参考图里船的位置已知（检测框给的）→ 这一轮就是限定后的匹配，
             # 不再走"匹配完再反推区域"那一圈（反推会被文字误匹配带偏）
             return kp_ref, kp_cur, good, reason
@@ -693,7 +905,7 @@ class ShipAttitudeErrorCorrector:
     # 两条路径互斥：手动指定之后，自动选帧不再介入。
 
     def add_candidate_frame(self, frame: np.ndarray, distance: float,
-                            ship_box=None):
+                            ship_box=None, ship_boxes=None):
         """
         添加候选参考帧（视频流路径）
 
@@ -706,6 +918,9 @@ class ShipAttitudeErrorCorrector:
         :param ship_box: 当前帧里**船的检测框** ``(x1, y1, x2, y2)``。
             参考帧一旦被锁定，这个框就是参考图侧的"船体区域"，
             之后的角点检测只在它附近进行（上下左右各扩展若干像素）。
+        :param ship_boxes: 当前帧里**所有**船的检测框（第二十轮起）。
+            参考图侧的角点检测范围覆盖全部船 —— 只框一条会让
+            匹配点少一半以上，姿态改正直接被判为不可信。
         """
         if frame is None or distance <= 0:
             return
@@ -725,46 +940,85 @@ class ShipAttitudeErrorCorrector:
                 distance > self._best_candidate_distance:
             self._best_candidate_distance = distance
 
+        # ---- 取特征节流（第二十六轮性能优化）--------------------------
+        #
+        # ORB 特征检测是整条链路最贵的一步，而这里算出来的特征
+        # 只用于决定"哪一帧当参考帧"：
+        #   * 已到远景门限的帧 → 一定要算（可能当场锁定参考帧）；
+        #   * 未到门限的帧     → 只有"明显比已有可用候选更远"才值得算。
+        # 船是**由远及近**过来的，距离只会变小，因此绝大多数帧
+        # 在这里被直接跳过（实测 6 帧里只算 1 帧 ORB）。
+        self._candidate_calls += 1
+        far_enough = distance > self.max_distance_threshold
+        prev_best_feat = self._best_feature_distance
+        new_best_feat = (prev_best_feat is None or
+                         distance > prev_best_feat + self.candidate_distance_margin)
+        if self.candidate_throttle_enabled:
+            need_features = far_enough or (
+                new_best_feat and (prev_best_feat is None or
+                                   self._candidate_calls % max(1, self.candidate_min_interval) == 1))
+        else:
+            # 关掉节流 = 回到第二十六轮之前的"每帧都算"行为
+            # （仅用于性能对照实验，正常运行不使用）
+            need_features = True
+        if not need_features:
+            self._candidate_skipped += 1
+            return
+
         gray = self._to_gray(frame)
         box = self._normalize_box(ship_box)
+        boxes = []
+        for raw in (ship_boxes or []):
+            nb = self._normalize_box(raw)
+            if nb is not None:
+                boxes.append(nb)
+        if box is not None and box not in boxes:
+            boxes.insert(0, box)
         det_mask = None
-        if box is not None:
+        if boxes:
             # 只在船体附近检测特征点：更快，而且不会把 OSD 文字吃进来
-            det_mask = self._build_roi_mask(gray.shape, [box],
-                                            self.roi_expand_px,
-                                            self.roi_min_side_px)
-        keypoints, desc = self._get_orb().detectAndCompute(gray, det_mask)
-        if (desc is None or len(desc) < self.min_matches) and det_mask is not None:
-            # 船体区域太小 → 整图再检一次（别因为框小就丢掉整个参考帧）
-            keypoints, desc = self._get_orb().detectAndCompute(gray, None)
+            det_mask = self._current_detection_mask(gray.shape, boxes,
+                                                    gray_cur=gray)
+        self._candidate_orb_calls += 1
+        keypoints, desc = self._detect_orb_features(gray, det_mask)
         if desc is None or len(desc) < self.min_matches:
+            # 特征点不足 —— 如实放弃这一帧。
+            # 第二十二轮交付：角点检测范围**必须**限定在
+            # 「检测框 上下左右各扩展 N 像素」之内，绝不允许退回整图检测
+            # （整图检测必然把 OSD 文字当成角点）。
             return
 
         # 远景门限之前：只留"最远的那一帧"作退化参考（不缓存整段视频）
         if self._fallback_candidate is None or \
                 distance > self._fallback_candidate[0]:
-            self._fallback_candidate = (distance, gray.copy(), keypoints, desc, box)
+            self._fallback_candidate = (distance, gray.copy(), keypoints, desc,
+                                        box, boxes)
+        # 记录"算出了可用特征的最远距离" —— 供下一次节流判定使用
+        if self._best_feature_distance is None or \
+                distance > self._best_feature_distance:
+            self._best_feature_distance = distance
 
         if distance > self.max_distance_threshold:
             # 首个远景帧 —— 缓存并锁定
             self._apply_reference(distance, gray, keypoints, desc,
                                   color=frame, is_far=True, locked=True,
-                                  ship_box=box)
+                                  ship_box=box, ship_boxes=boxes)
             print(f"[姿态参考帧] 已缓存首个远景帧（距离 {distance:.1f} m > "
                   f"{self.max_distance_threshold:.0f} m），姿态改正开始")
             return
 
         # 没到远景门限：默认继续等待
         if not self.require_far_reference and self._fallback_candidate is not None:
-            d, g, kp, ds, fb_box = self._fallback_candidate
+            d, g, kp, ds, fb_box, fb_boxes = self._fallback_candidate
             self._apply_reference(d, g, kp, ds, color=None, is_far=False,
-                                  locked=False, ship_box=fb_box)
+                                  locked=False, ship_box=fb_box,
+                                  ship_boxes=fb_boxes)
 
     # ------------------------------------------------------------------
     def _apply_reference(self, distance: float, gray: np.ndarray,
                          keypoints, desc, color: Optional[np.ndarray],
                          is_far: bool, locked: bool,
-                         ship_box=None) -> None:
+                         ship_box=None, ship_boxes=None) -> None:
         """把选中的候选帧登记为当前参考帧"""
         self.reference_distance = float(distance)
         self.reference_keypoints = keypoints
@@ -776,6 +1030,10 @@ class ShipAttitudeErrorCorrector:
         # 换参考图 → 之前反推出来的"船体区域"与特征缓存全部作废
         self._reference_roi = None
         self._reference_ship_box = self._normalize_box(ship_box)
+        self._reference_ship_boxes = [
+            nb for nb in (self._normalize_box(b) for b in (ship_boxes or []))
+            if nb is not None
+        ]
         self._invalidate_reference_cache()
         if color is not None:
             self.reference_color_frame = color.copy()
@@ -803,21 +1061,15 @@ class ShipAttitudeErrorCorrector:
             raise ValueError('参考图为空')
         gray = self._to_gray(frame)
         box = self._normalize_box(ship_box)
-        # 限定在船体附近做特征检测（限定后特征太少 → 退回整图检测，
-        # 但参考图侧的匹配掩码仍按船体框来，走的是"如实报匹配不足"）
+        # 限定在船体附近做特征检测（"检测框 上下左右各扩展 N 像素"）。
+        # 第二十二轮交付：**不再**退回整图检测 —— 整图检测必然把 OSD 文字
+        # 当成角点，参考图侧的匹配点因此全部落在文字上。
         det_mask = None
         if box is not None:
-            det_mask = self._build_roi_mask(gray.shape, [box],
-                                            self.roi_expand_px,
-                                            self.roi_min_side_px)
-        keypoints, desc = self._get_orb().detectAndCompute(gray, det_mask)
+            det_mask = self._current_detection_mask(gray.shape, [box],
+                                                    gray_cur=gray)
+        keypoints, desc = self._detect_orb_features(gray, det_mask)
         num_kp = 0 if keypoints is None else len(keypoints)
-        if (desc is None or num_kp < self.min_matches) and det_mask is not None:
-            # 船体区域太小 → 整图再检一次。
-            # 注意：这里放宽的只是"这张图能不能当参考图"，
-            # 真正匹配时参考图侧**仍然**按船体框限定（角点不会跑到文字上）。
-            keypoints, desc = self._get_orb().detectAndCompute(gray, None)
-            num_kp = 0 if keypoints is None else len(keypoints)
         if desc is None or num_kp < self.min_matches:
             # 关键：**不要清空已有的参考图**。
             # 早先这里把参考帧、特征点、距离全部置空，结果是：
@@ -840,6 +1092,7 @@ class ShipAttitudeErrorCorrector:
         # 换参考图 → 之前反推出来的"船体区域"与特征缓存全部作废
         self._reference_roi = None
         self._reference_ship_box = box
+        self._reference_ship_boxes = [box] if box else []
         self._invalidate_reference_cache()
         self.reference_distance = float(distance) if distance else None
         print(f"[姿态参考帧] 用户指定参考图（特征点 {num_kp} 个"
@@ -866,9 +1119,49 @@ class ShipAttitudeErrorCorrector:
         self._reference_locked = False
         self._reference_roi = None
         self._reference_ship_box = None
+        self._reference_ship_boxes = []
         self._fallback_candidate = None
         self._best_candidate_distance = None
+        self._best_feature_distance = None
         return self.reference_status()
+
+    # ------------------------------------------------------------------
+    def reset_auto_candidate_state(self) -> None:
+        """
+        清空"自动选参考帧"的候选状态（换数据源时调用）
+
+        视频链路里参考帧一旦锁定就不再更换（这是"首个远景帧"策略）。
+        换一段视频后必须把锁解开，否则**新视频永远拿不到自己的参考帧**
+        —— 姿态改正会一直沿用上一段视频的参考图。
+        手动指定的参考图不受影响。
+        """
+        self._reference_locked = False
+        self._fallback_candidate = None
+        self._best_candidate_distance = None
+        self._best_feature_distance = None
+        self._candidate_calls = 0
+        self._candidate_orb_calls = 0
+        self._candidate_skipped = 0
+        if not self.manual_reference:
+            self.reference_frame = None
+            self.reference_keypoints = None
+            self.reference_desc = None
+            self.reference_color_frame = None
+            self.reference_distance = None
+            self.reference_is_far = False
+            self._reference_roi = None
+            self._reference_ship_box = None
+            self._reference_ship_boxes = []
+
+    # ------------------------------------------------------------------
+    @property
+    def candidate_stats(self) -> Dict:
+        """候选参考帧取特征的统计（供性能观测与验收脚本使用）"""
+        return {
+            'calls': int(self._candidate_calls),
+            'orb_calls': int(self._candidate_orb_calls),
+            'skipped': int(self._candidate_skipped),
+        }
 
     # ------------------------------------------------------------------
     def set_auto_reference(self, enabled: bool) -> None:
@@ -881,6 +1174,7 @@ class ShipAttitudeErrorCorrector:
         self.auto_reference_enabled = bool(enabled)
         if not enabled:
             self._fallback_candidate = None
+            self._best_feature_distance = None
 
     # ------------------------------------------------------------------
     def reference_status(self) -> Dict:
@@ -966,12 +1260,11 @@ class ShipAttitudeErrorCorrector:
         :return: (kp_ref, kp_cur, good_matches, reason)
                  reason 为空字符串表示匹配成功
         """
-        orb = self._get_orb()
         if ref_features is not None:
             kp_ref, desc_ref = ref_features
         else:
-            kp_ref, desc_ref = orb.detectAndCompute(gray_ref, ref_mask)
-        kp_cur, desc_cur = orb.detectAndCompute(gray_cur, cur_mask)
+            kp_ref, desc_ref = self._detect_orb_features(gray_ref, ref_mask)
+        kp_cur, desc_cur = self._detect_orb_features(gray_cur, cur_mask)
 
         if desc_ref is None or desc_cur is None:
             return kp_ref, kp_cur, [], 'ORB 描述子为空'
@@ -1089,9 +1382,8 @@ class ShipAttitudeErrorCorrector:
         try:
             gray_ref = self._to_gray(reference_frame)
             gray_cur = self._to_gray(current_frame)
-            cur_mask = self._build_roi_mask(gray_cur.shape, roi_boxes,
-                                            self.roi_expand_px,
-                                            self.roi_min_side_px)
+            cur_mask = self._current_detection_mask(
+                gray_cur.shape, roi_boxes, gray_cur=gray_cur)
             kp_ref, kp_cur, good, reason = self._match_with_ref_roi(
                 gray_ref, gray_cur, cur_mask=cur_mask)
             if reason:
@@ -1188,9 +1480,8 @@ class ShipAttitudeErrorCorrector:
             #
             # 参考图一侧同样限定在船体区域里（见 :meth:`_match_with_ref_roi`），
             # 参考图上的 OSD 文字也不会被当成角点。
-            cur_mask = self._build_roi_mask(gray_cur.shape, roi_boxes,
-                                            self.roi_expand_px,
-                                            self.roi_min_side_px)
+            cur_mask = self._current_detection_mask(
+                gray_cur.shape, roi_boxes, gray_cur=gray_cur)
             kp_ref, kp_cur, good, reason = self._match_with_ref_roi(
                 gray_ref, gray_cur, cur_mask=cur_mask)
             if reason:
@@ -1235,10 +1526,10 @@ class ShipAttitudeErrorCorrector:
 
             # ---- 步骤5：分解 E 得到 R、t ----
             try:
-                n_good, R, t, pose_mask = cv2.recoverPose(E, ref_pts, cur_pts, K, mask=mask)
+                n_good, R, t, _pose_mask = cv2.recoverPose(E, ref_pts, cur_pts, K, mask=mask)
             except Exception:
                 try:
-                    n_good, R, t, pose_mask = cv2.recoverPose(E, ref_pts, cur_pts, K)
+                    n_good, R, t, _pose_mask = cv2.recoverPose(E, ref_pts, cur_pts, K)
                 except Exception:
                     result['reason'] = 'recoverPose 失败'
                     return result
@@ -1540,7 +1831,8 @@ class ShipAttitudeErrorCorrector:
 
     @staticmethod
     def apply_attitude_correction(ship_height: float,
-                                  rotation: Optional[np.ndarray]
+                                  rotation: Optional[np.ndarray],
+                                  theta_deg: Optional[float] = None
                                   ) -> Tuple[float, float, float]:
         """
         姿态改正的核心几何：H_true = H_meas / cos(θ)
@@ -1566,11 +1858,22 @@ class ShipAttitudeErrorCorrector:
 
         :param ship_height: 测得高度（米）
         :param rotation: 旋转矩阵（参考帧 → 当前帧）；None 表示无姿态信息 → 不改正
+        :param theta_deg: 直接给定倾角（度）。第二十六轮新增：
+            时序平滑后的 θ 直接从这里进入，避免逐帧抖动被 1/cosθ 放大。
+            给定时以它为准（旋转矩阵仍用于分析信息）。
         :return: (改正后高度, cosθ, θ 的度数)
         """
         cos_theta = 1.0
-        theta_deg = 0.0
-        if rotation is not None:
+        theta_out = 0.0
+        if theta_deg is not None:
+            try:
+                cos_theta = math.cos(math.radians(float(theta_deg)))
+                cos_theta = max(min(cos_theta, 1.0), 0.05)   # 防止除零放大
+                theta_out = float(theta_deg)
+            except Exception:
+                cos_theta = 1.0
+                theta_out = 0.0
+        elif rotation is not None:
             rot = np.asarray(rotation, dtype=np.float64)
             try:
                 axis_ref = np.array([0.0, 1.0, 0.0])
@@ -1579,10 +1882,48 @@ class ShipAttitudeErrorCorrector:
                 if norm > 1e-9:
                     cos_theta = float(abs(axis_cur[1]) / norm)
                     cos_theta = max(min(cos_theta, 1.0), 0.05)   # 防止除零放大
-                    theta_deg = math.degrees(math.acos(cos_theta))
+                    theta_out = math.degrees(math.acos(cos_theta))
             except Exception:
                 cos_theta = 1.0
-        return float(ship_height) / cos_theta, cos_theta, theta_deg
+        return float(ship_height) / cos_theta, cos_theta, theta_out
+
+    # ------------------------------------------------------------------
+    def _resolve_theta(self, track_key, theta_deg: float,
+                       pose_trusted: bool) -> Tuple[float, str]:
+        """
+        时序平滑后的倾角（第二十六轮新增）
+
+        为什么必须平滑：1/cosθ 对 θ 的**微小**抖动是放大的 ——
+        θ 抖动 0.5°，改正量就跟着抖动 1% 量级，
+        叠加在本来就毛刺的测高上，时序曲线上全是"高频震荡"（A 组症状）。
+
+        做法：每条航迹维护最近若干帧的 θ 历史，取**中位数**（抗单帧离群）；
+        位姿不可信时**沿用上一次采信的 θ**，
+        而不是"这一帧不改正" —— 后者会让"改正帧 / 不改正帧"交替出现，
+        高度曲线在两种口径之间来回跳，比抖动本身更糟。
+
+        :param track_key: 航迹号（None 表示不区分目标）
+        :param theta_deg: 本帧估出的倾角（度）
+        :param pose_trusted: 本帧位姿是否通过可信度闸门
+        :return: (用于改正的 θ, 来源说明)
+        """
+        key = '__global__' if track_key is None else int(track_key)
+        hist = self._theta_histories.get(key)
+        if hist is None:
+            hist = deque(maxlen=self.theta_history_size)
+            self._theta_histories[key] = hist
+
+        if pose_trusted:
+            hist.append(float(theta_deg))
+            source = 'smoothed'
+        elif hist:
+            # 位姿不可信 → 沿用历史中位数（保持连续）
+            self._theta_held_count += 1
+            return float(statistics.median(list(hist))), 'held'
+
+        if not self.theta_smoothing_enabled or len(hist) < 2:
+            return float(theta_deg), 'raw'
+        return float(statistics.median(list(hist))), 'smoothed'
 
     def _check_pose_credibility(self, pose_result: Dict,
                                 rotation: Optional[np.ndarray]) -> Tuple[bool, str]:
@@ -1667,8 +2008,6 @@ class ShipAttitudeErrorCorrector:
         x1, y1, x2, y2 = bbox
         bbox_width = x2 - x1
         bbox_height = y2 - y1
-        bbox_center_x = (x1 + x2) / 2
-        bbox_center_y = (y1 + y2) / 2
 
         current_frame = params.get('current_frame')
         reference_frame = params.get('reference_frame')
@@ -1725,35 +2064,24 @@ class ShipAttitudeErrorCorrector:
             heuristic = self._estimate_attitude_from_bbox(
                 bbox_width, bbox_height, ship_height)
 
-        # 内参
-        # 缺 K 时用 f_y 兜底；f_y 也缺失就**不编造**像素焦距
-        # （凭空假设的 1000px 会让归一化像面坐标整体偏移）。
-        if K is None:
-            f_y_raw = params.get('f_y')
-            try:
-                f_y = float(f_y_raw) if f_y_raw is not None else 0.0
-            except (TypeError, ValueError):
-                f_y = 0.0
-            c_x = params.get('c_x', params.get('W_img', 1280) / 2)
-            c_y = params.get('c_y', params.get('H_img', 1024) / 2)
-            if f_y > 0:
-                K = np.array([[f_y, 0, c_x],
-                              [0, f_y, c_y],
-                              [0, 0, 1]])
-            else:
-                K = np.eye(3)
-
-        # 归一化相机坐标
-        try:
-            K_inv = np.linalg.inv(np.asarray(K, dtype=np.float64))
-        except np.linalg.LinAlgError:
-            K_inv = np.eye(3)
-
-        camera_coords = K_inv @ np.array([bbox_center_x, bbox_center_y, 1.0])
-
         # ── 核心改正：H_true = H_meas / cos(θ) ──
+        #
+        # 第二十六轮：θ **先做时序平滑**再进 1/cosθ。
+        #
+        # 1/cosθ 对 θ 的微小抖动是**放大**的：θ 抖 0.5°，改正量就跟着抖 1%，
+        #    叠加在本来就毛刺的测高上 → 时序曲线高频震荡（A 组症状）。
+        # 2) 位姿不可信时**沿用上一次采信的 θ**，
+        #    而不是"这一帧干脆不改正" ——
+        #    后者会让"改正帧 / 不改正帧"交替出现，
+        #    高度在两种口径之间来回跳，比抖动本身更糟。
+        theta_raw = 0.0
+        if rotation is not None:
+            _, theta_raw = self._cos_theta_of(rotation)
+        track_key = params.get('track_id')
+        theta_used, theta_source = self._resolve_theta(
+            track_key, theta_raw, bool(pose_trusted))
         corrected_height, cos_theta, theta_deg = self.apply_attitude_correction(
-            ship_height, rotation)
+            ship_height, rotation, theta_deg=theta_used)
         total_attitude_correction = corrected_height - ship_height
 
         # 记录本次位姿的采信状态与所用倾角（供不确定度估计使用）：
@@ -1772,6 +2100,19 @@ class ShipAttitudeErrorCorrector:
         reference_present = bool(ref_status.get('has_reference'))
         no_reference = (not reference_present) and (not used_pose)
 
+        # 姿态改正的说明文字（第二十六轮：新增"沿用上次可信倾角"一档）
+        if used_pose and cos_theta < 0.999999:
+            _attitude_note = '姿态改正已生效（1/cosθ，θ 已时序平滑）'
+        elif theta_source == 'held' and cos_theta < 0.999999:
+            _attitude_note = '姿态改正沿用上次可信倾角（本次位姿不可信）'
+        elif pose_gate_reason:
+            _attitude_note = f'姿态改正未生效：{pose_gate_reason}'
+        elif no_reference:
+            _attitude_note = '无参考图片，不进行姿态改正'
+        else:
+            _attitude_note = (ref_status.get('message')
+                              or '姿态改正未生效：缺少参考帧或无姿态变化')
+
         attitude_analysis = {
             # 改正量（米，正值表示原测值偏小、改正后变大）
             'pitch_correction': 0.0,
@@ -1780,6 +2121,9 @@ class ShipAttitudeErrorCorrector:
             'total_correction': total_attitude_correction,
             'cos_theta': cos_theta,
             'tilt_angle_deg': theta_deg,
+            # 本帧**原始**估出的倾角与平滑来源（第二十六轮）
+            'tilt_angle_deg_raw': float(theta_raw),
+            'tilt_angle_source': theta_source,
             'perspective_factor': 1.0 / cos_theta if cos_theta else 1.0,
             'estimated_pitch': pitch_deg,
             'estimated_roll': roll_deg,
@@ -1800,7 +2144,8 @@ class ShipAttitudeErrorCorrector:
             # 没有参考帧时的启发式估计（仅供显示，不参与高度计算）
             'heuristic_pitch': heuristic[0] if heuristic else 0.0,
             'heuristic_roll': heuristic[1] if heuristic else 0.0,
-            'applied': bool(used_pose and cos_theta < 0.999999),
+            'applied': bool((used_pose or theta_source == 'held')
+                            and cos_theta < 0.999999),
             # 参考帧状态（等待远景 / 改正进行中）
             'reference_status': ref_status,
             'reference_is_far': bool(ref_status.get('far_available')),
@@ -1808,12 +2153,7 @@ class ShipAttitudeErrorCorrector:
             # 没有参考图 → 姿态改正不进行（改正量恒为 0）
             'no_reference': bool(no_reference),
             'deferred': bool(deferred),
-            'note': ('姿态改正已生效（1/cosθ）' if (used_pose and cos_theta < 0.999999)
-                     else (f'姿态改正未生效：{pose_gate_reason}'
-                           if pose_gate_reason else
-                           ('无参考图片，不进行姿态改正' if no_reference else
-                            (ref_status.get('message') or
-                             '姿态改正未生效：缺少参考帧或无姿态变化')))),
+            'note': _attitude_note,
         }
 
         return max(0.1, corrected_height), attitude_analysis

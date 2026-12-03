@@ -136,6 +136,14 @@ class FeaturesOpsMixin:
 
         需求："在检测框的上下边缘各扩展一定像素，然后在这两个 ROI 区域内
         做更精细化的分割" —— 扩展出来的窄带罩住桅杆顶与水线。
+
+        第二十二轮：角点检测范围与它**保持同一数值**
+        （角点检测范围 = 船舶检测框 上下左右各扩展 N 像素）。
+
+        第二十七轮（需求4）：同一个数值还决定**水线搜索区域** ——
+        "就按照我设置的边缘 ROI 扩展中的数值进行优化下边缘的提取；
+        而且只在检测框的底边上下扩展该数值，然后在这个区域内进行"。
+        因此这里下发的数值会被检测器同步给水线检测器。
         """
         try:
             expand = int(value)
@@ -149,7 +157,67 @@ class FeaturesOpsMixin:
             except Exception as exc:
                 print(f"[分割] 设置边缘 ROI 扩展失败: {exc}")
 
+        # 角点检测范围跟着同步（改动其一，另一个跟着变）
+        self._sync_corner_roi_expand(expand)
+        self._apply_corner_roi_expand(expand)
+
         self._refresh_current_detection()
+
+    # ------------------------------------------------------------------
+    def _on_corner_roi_expand_changed(self, value):
+        """
+        角点检测范围（检测框上下左右各扩展 N 像素）变化
+
+        第二十二轮交付："角点检测的范围…就在船舶检测框范围之内
+        （上下左右各扩展 N 个像素，N 可设置、可与边缘 ROI 扩展
+        保持一致的数值）"。
+        """
+        try:
+            expand = int(value)
+        except (TypeError, ValueError):
+            expand = 0
+
+        # 「边缘 ROI 扩展」与「角点检测扩展」是同一个数值：
+        # 同步过去之后统一走 _on_seg_roi_expand_changed
+        # （它会把两个参数都下发给检测器）。
+        self._sync_seg_roi_expand(expand)
+        self._on_seg_roi_expand_changed(expand)
+
+    # ------------------------------------------------------------------
+    def _apply_corner_roi_expand(self, expand: int) -> None:
+        """把角点检测范围下发给检测器（姿态改正器）"""
+        detector = getattr(self, 'detector', None)
+        if detector is None:
+            return
+        setter = getattr(detector, 'set_corner_roi_expand_px', None)
+        if setter is None:
+            return
+        try:
+            setter(expand)
+        except Exception as exc:
+            print(f"[姿态] 设置角点检测扩展失败: {exc}")
+
+    # ------------------------------------------------------------------
+    def _sync_corner_roi_expand(self, expand: int) -> None:
+        """让「角点检测扩展」与「边缘 ROI 扩展」保持同一数值"""
+        spin = getattr(self, 'corner_roi_expand_spin', None)
+        if spin is None or spin.value() == expand:
+            return
+        from PyQt5.QtCore import QSignalBlocker
+        blocker = QSignalBlocker(spin)
+        spin.setValue(expand)
+        del blocker
+
+    # ------------------------------------------------------------------
+    def _sync_seg_roi_expand(self, expand: int) -> None:
+        """让「边缘 ROI 扩展」与「角点检测扩展」保持同一数值"""
+        spin = getattr(self, 'seg_roi_expand_spin', None)
+        if spin is None or spin.value() == expand:
+            return
+        from PyQt5.QtCore import QSignalBlocker
+        blocker = QSignalBlocker(spin)
+        spin.setValue(expand)
+        del blocker
 
     def _refresh_segmentation_model_list(self, select_path: str = "") -> int:
         """

@@ -483,11 +483,14 @@ def _trail_anchor(rect: Tuple[float, float, float, float],
 
 
 def assign_trail_colors(track_ids: Sequence[int]) -> Dict[int, int]:
-    """给每条航迹分配一个**尾迹专用**的鲜艳颜色槽位
+    """给每条航迹分配一个**尾迹专用**的鲜艳颜色槽位（**历史口径，已停用**）
 
-    尾迹不再用检测框的颜色（交付要求："轨迹线不用检测框相同的颜色了，
-    可以用一些比较鲜艳的颜色，比如紫色、黄色等等，可以区分"），
-    这里另用一张 :data:`TRAIL_PALETTE`。
+    第九轮曾要求"尾迹用独立的鲜艳配色"，第二十七轮用户改为
+    **"轨迹的颜色改为和检测框一致的颜色"** —— 尾迹现在直接用
+    :func:`assign_track_colors` 的槽位 + :data:`TRACK_PALETTE`。
+
+    本函数与 :data:`TRAIL_PALETTE` **保留**（不再参与绘制），
+    以免外部脚本/历史文档引用它们时直接崩掉。
 
     与 :func:`assign_track_colors` 同样的策略：**每一帧里重新分配**，
     同一帧里不同航迹的尾迹颜色两两不同，帧与帧之间保持稳定。
@@ -562,9 +565,12 @@ def draw_track_trails(img: np.ndarray,
 
     * "轨迹应该从检测框的一个顶点开始绘制（船舶尾），而不是从中点绘制"
       —— 锚点取检测框的**顶点**（见 :func:`_trail_anchor`），而不是底边中点；
-    * "轨迹线不用检测框相同的颜色了，可以用一些比较鲜艳的颜色，
-      比如紫色、黄色等等，可以区分"
-      —— 尾迹另用 :data:`TRAIL_PALETTE`（鲜艳），与检测框颜色区分；
+    * "轨迹的颜色改为和检测框一致的颜色"（第二十七轮）
+      —— 尾迹与检测框**共用同一套身份配色**
+      （:func:`assign_track_colors` + :data:`TRACK_PALETTE`），
+      同一条船的框与尾迹必然同色，一眼就能对上；
+      第九轮"尾迹用独立鲜艳配色"的口径已被本轮要求取代，
+      :data:`TRAIL_PALETTE` / :func:`assign_trail_colors` 仍保留但不再用于绘制；
     * "轨迹显示还是用点表示吧"（第十一轮）
       —— 第十轮做过的"袋状 / 车通道式"色带**回退**：尾迹重新用**点**表示，
       一次检测 = 一个点，画在历次检测框的船尾顶点上；点之间用一条细折线
@@ -578,7 +584,8 @@ def draw_track_trails(img: np.ndarray,
     :param max_trails: 最多画多少条航迹（取 track_id 最大的）
     :param max_points: 每条航迹最多画多少个历史点
     :param thickness: 线的粗细（同时决定点的大小）
-    :param color_map: 航迹号 → **尾迹调色板**槽位（:func:`assign_trail_colors`）
+    :param color_map: 航迹号 → **检测框调色板**槽位（:func:`assign_track_colors`）。
+        第二十七轮起尾迹与检测框同色，这里传的必须是**检测框**的槽位表。
     :param wake_offset: 额外的下移量（显示像素）。默认 0 —— 尾迹就从
         检测框的顶点出发，不额外下沉
     """
@@ -642,8 +649,10 @@ def draw_track_trails(img: np.ndarray,
         if not pts:
             continue
 
-        color = TRAIL_PALETTE[_color_slot(track_id, color_map)
-                              % len(TRAIL_PALETTE)]
+        # 第二十七轮：尾迹与检测框**同色** —— 直接取检测框的身份色
+        # （TRACK_PALETTE + 同一份槽位表），同一条船的框与尾迹必然同色。
+        color = TRACK_PALETTE[_color_slot(track_id, color_map)
+                              % len(TRACK_PALETTE)]
         bgr = (int(color[0]), int(color[1]), int(color[2]))
 
         # ---- 点表示：一次检测一个点 + 一条把点串起来的细折线 ----
@@ -660,15 +669,6 @@ def draw_track_trails(img: np.ndarray,
             cv2.polylines(img, [ipoints], False, bgr, line_w, cv2.LINE_AA)
         for (px, py) in ipoints:
             cv2.circle(img, (int(px), int(py)), dot_r, bgr, -1, cv2.LINE_AA)
-
-
-def radius_of(thickness: int) -> int:
-    """由线宽推一个合适的圆角半径（供残影框使用）"""
-    try:
-        t = int(thickness)
-    except Exception:
-        t = 2
-    return max(3, t * 2)
 
 
 def _color_slot(track_id: int,
@@ -884,7 +884,6 @@ def draw_results(img: np.ndarray,
     color_map = assign_track_colors(all_track_ids)
 
     boxes_scaled: List[Tuple[int, int, int, int]] = []
-    seg_edges: List[Tuple[Optional[int], Optional[int]]] = []
     main_colors: List[Tuple[int, int, int]] = []
 
     # ==================================================================
@@ -914,7 +913,6 @@ def draw_results(img: np.ndarray,
                 seg_top = int(seg['y_top'] * scale_y)
             if seg.get('y_bottom') is not None:
                 seg_bottom = int(seg['y_bottom'] * scale_y)
-        seg_edges.append((seg_top, seg_bottom))
 
         edge_color = EDGE_COLOR           # 橙：分割精化边缘
         if seg_top is not None:
@@ -937,21 +935,20 @@ def draw_results(img: np.ndarray,
             length=max(12, int(min(x2_s - x1_s, y2_s - y1_s) * 0.24)),
             r=radius)
 
-    # ---- 1.3 航迹尾迹（从检测框的船尾顶点出发的鲜艳曲线）----
+    # ---- 1.3 航迹尾迹（从检测框的船尾顶点出发，与检测框同色）----
     #
-    # 交付要求："应该从检测框的一个顶点开始绘制（船舶尾）而不是从中点绘制"，
-    # "轨迹线不用检测框相同的颜色了，可以用一些比较鲜艳的颜色"。
-    # 所以：锚点 = 检测框顶点（不额外下沉），配色 = 独立的尾迹鲜艳调色板。
+    # 交付要求："应该从检测框的一个顶点开始绘制（船舶尾）而不是从中点绘制"；
+    # 第二十七轮追加："轨迹的颜色改为和检测框一致的颜色"。
+    # 所以：锚点 = 检测框顶点（不额外下沉），
+    # 配色 = **检测框的身份色**（同一份槽位表 color_map）。
     show_trails = bool(opts.get('show_trails', True)) and bool(trails)
     if show_trails:
-        trail_color_map = assign_trail_colors(
-            [int(k) for k in (trails or {}).keys()])
         draw_track_trails(
             img, trails, scale_x, scale_y,
             max_trails=int(opts.get('max_trails', 5)),
             max_points=int(opts.get('max_trail_points', 10)),
             thickness=max(5, base_f_thick * 3),
-            color_map=trail_color_map,
+            color_map=color_map,
             wake_offset=0,
         )
 
@@ -965,36 +962,20 @@ def draw_results(img: np.ndarray,
         draw_dotted_rect(img, (rx1_s, ry1_s), (rx2_s, ry2_s),
                          ROI_COLOR, max(1, base_f_thick), gap=14)
 
-    # ---- 1.5 预计算文字占位（尺寸线窄条 / 水线文字）----
+    # ---- 1.5 预计算文字占位（水线文字）----
     box_rects = [(bx1, by1, bx2 - bx1, by2 - by1)
                  for (bx1, by1, bx2, by2) in boxes_scaled]
-    dim_layouts: List[Optional[Dict]] = []
     callout_layouts: List[Optional[Dict]] = []
     for idx, ship in enumerate(ships_info):
         x1_s, y1_s, x2_s, y2_s = boxes_scaled[idx]
-        seg_top, seg_bottom = seg_edges[idx]
         foreign_boxes = [r for j, r in enumerate(box_rects) if j != idx]
-        # 尺寸线只表达**像素上下沿**，与有没有测距无关：
-        # 没测出高度时也应该画出来，否则用户看不到"量的是哪一段"。
-        if opts.get('show_height_dimension', True):
-            dim_layouts.append(_height_dimension_layout(
-                img, x1_s, y1_s, x2_s, y2_s, seg_top, seg_bottom,
-                base_f_thick, avoid=foreign_boxes))
-        else:
-            dim_layouts.append(None)
         callout_layouts.append(_waterline_callout_layout(
             img, x1_s, y1_s, x2_s, y2_s, ship, scale_y, fs_small,
             avoid=foreign_boxes))
 
-    # ---- 1.6 尺寸线 + 水线（几何部分）----
-    dim_bands: List[Tuple[int, int, int, int]] = []
+    # ---- 1.6 水线（几何部分）----
     for idx, ship in enumerate(ships_info):
         x1_s, y1_s, x2_s, y2_s = boxes_scaled[idx]
-        layout = dim_layouts[idx]
-        if layout is not None:
-            band = _draw_height_dimension(img, layout, base_f_thick)
-            if band:
-                dim_bands.append(band)
         layout = callout_layouts[idx]
         if layout is not None:
             wy_s = layout['wy_s']
@@ -1061,7 +1042,7 @@ def draw_results(img: np.ndarray,
             label_rect = _draw_ship_label(
                 img, ship, x1_s, y1_s, x2_s, y2_s,
                 main_color, fs_body, fs_small,
-                avoid=(chip_rects + foreign_boxes + dim_bands
+                avoid=(chip_rects + foreign_boxes
                        + placed_label_rects))
             if label_rect:
                 placed_label_rects.append(label_rect)
@@ -1069,146 +1050,8 @@ def draw_results(img: np.ndarray,
     return img
 
 
-def _height_dimension_layout(img: np.ndarray,
-                             x1: int, y1: int, x2: int, y2: int,
-                             seg_top: Optional[int], seg_bottom: Optional[int],
-                             thickness: int,
-                             avoid: Optional[List[Tuple[int, int, int, int]]] = None
-                             ) -> Optional[Dict]:
-    """
-    计算高度尺寸标注的**版式**（不绘制）
-
-    垂直尺寸线画在检测框**左侧**，上下两端带箭头和延伸线 ——
-    一眼能看出"量的是哪一段、多长"。
-
-    交付需求"将文字布置在检测框外侧分行展示"：**数值不再单独挂在
-    尺寸线上做胶囊**，而是并入框外的信息卡片（高度单独占一行）。
-    以前"尺寸线上的胶囊"和"框边的信息卡片"是两处独立的文字，
-    字号一大就互相撞、互相遮；合并成一张卡之后，一个地方只有一个
-    文字块，不存在两处打架的问题。
-
-    尺寸线本体仍然保留（工程制图风格的量高标记），它只是**线**，
-    不带任何文字，所以永远不会被文字遮住。
-
-    **也不会压到别的船上**：两艘船挨得很近时，尺寸线正好落在另一艘
-    的检测框里。``avoid`` 里传入**其它船的检测框**，左右两侧都撞上时
-    挑重叠面积小的那一侧。
-
-    :param avoid: 需要避开的矩形（其它船的检测框）
-    :return: 版式字典（``band`` 是尺寸线占用的窄条，供卡片避让）
-    """
-    top = seg_top if seg_top is not None else y1
-    bottom = seg_bottom if seg_bottom is not None else y2
-    if bottom - top < 6:
-        return None
-
-    W = img.shape[1]
-    H = img.shape[0]
-
-    # 尺寸线离框边的距离：够画延伸线与箭头，又不至于离得太远
-    offset = 18
-    half = 7          # 尺寸线占用的半宽（延伸线 + 箭头）
-
-    def _place_left():
-        dim_x = x1 - offset
-        return {'dim_x': dim_x, 'ext_from': x1 - 3, 'ext_to': dim_x - half - 1}
-
-    def _place_right():
-        dim_x = x2 + offset
-        return {'dim_x': dim_x, 'ext_from': x2 + 3, 'ext_to': dim_x + half + 1}
-
-    def _place_inside():
-        # 两侧都放不下（目标贴着画面边缘）：尺寸线收进框内
-        dim_x = x1 + 12
-        return {'dim_x': dim_x, 'ext_from': x1 + 2, 'ext_to': dim_x - half - 1}
-
-    left_ok = (x1 - offset - half >= 2)
-    right_ok = (x2 + offset + half <= W - 2)
-
-    candidates = []
-    if left_ok:
-        candidates.append(_place_left())
-    if right_ok:
-        candidates.append(_place_right())
-    candidates.append(_place_inside())
-
-    def _band_of(cand) -> Tuple[int, int, int, int]:
-        return (int(cand['dim_x']) - half, int(top), half * 2,
-                int(bottom - top))
-
-    chosen = None
-    best = None
-    for cand in candidates:
-        hit = _overlap_area(_band_of(cand), avoid)
-        if hit == 0:
-            chosen = cand
-            break
-        if best is None or hit < best[0]:
-            best = (hit, cand)
-    if chosen is None:
-        chosen = best[1] if best else candidates[-1]
-
-    dim_x = int(chosen['dim_x'])
-    dim_x = max(2, min(dim_x, W - 3))
-    return {
-        'top': int(top),
-        'bottom': int(bottom),
-        'dim_x': dim_x,
-        'ext_from': int(chosen['ext_from']),
-        'ext_to': int(chosen['ext_to']),
-        'band': (dim_x - half, int(top), half * 2, int(bottom - top)),
-    }
 
 
-def _draw_height_dimension(img: np.ndarray,
-                           layout: Optional[Dict],
-                           thickness: int
-                           ) -> Optional[Tuple[int, int, int, int]]:
-    """
-    按 :func:`_height_dimension_layout` 算好的版式绘制高度尺寸线
-
-    只画**几何**（延伸线 + 尺寸线 + 两端箭头），不带文字 ——
-    高度数值由框外的信息卡片单独一行承担。
-
-    :return: 尺寸线占用的窄条 ``(x, y, w, h)``，供信息卡片避让。
-    """
-    if not layout:
-        return None
-
-    top = layout['top']
-    bottom = layout['bottom']
-    dim_x = layout['dim_x']
-    dim_color = (255, 255, 255)
-
-    ext_from = layout['ext_from']
-    ext_to = layout['ext_to']
-    dim_top = top + 8
-    dim_bottom = bottom - 8
-    arrow_len = max(8, min(16, (bottom - top) // 6))
-
-    def _stroke(color, grow: int) -> None:
-        t_ext = max(1, thickness - 1) + grow
-        t_main = max(2, thickness) + grow
-        # 延伸线（从被测段拉到尺寸线）
-        cv2.line(img, (ext_from, top), (ext_to, top),
-                 color, t_ext, cv2.LINE_AA)
-        cv2.line(img, (ext_from, bottom), (ext_to, bottom),
-                 color, t_ext, cv2.LINE_AA)
-        # 尺寸线本体
-        cv2.line(img, (dim_x, dim_top), (dim_x, dim_bottom),
-                 color, t_main, cv2.LINE_AA)
-        # 两端箭头（朝外）
-        draw_arrow(img, (dim_x, dim_top), (dim_x, dim_top - arrow_len),
-                   color, t_main)
-        draw_arrow(img, (dim_x, dim_bottom), (dim_x, dim_bottom + arrow_len),
-                   color, t_main)
-
-    # 纯白细线在**亮船壳 / 亮天空**上等于隐形（交付反馈"白色的高度
-    # 指示线不显示了"）。这里与检测框用同一套办法：先用深色 halo 粗
-    # 画一遍把底色压下去，再用白色细画一遍，任何底色上都读得出来。
-    _stroke(BOX_HALO_COLOR, 2)
-    _stroke(dim_color, 0)
-    return layout.get('band')
 
 
 
@@ -1288,20 +1131,6 @@ def _waterline_callout_layout(img: np.ndarray,
         'ty': ty,
         'rect': (tx, ty, tw, th),
     }
-
-
-def _rect_hits(rect: Tuple[int, int, int, int],
-               avoid: Optional[List[Tuple[int, int, int, int]]]) -> bool:
-    """判断一个矩形是否和 ``avoid`` 里的任何一个矩形压到了（面积 > 4px）"""
-    if not avoid:
-        return False
-    bx, by, bw, bh = rect
-    for ax, ay, aw, ah in avoid:
-        ix = max(0, min(bx + bw, ax + aw) - max(bx, ax))
-        iy = max(0, min(by + bh, ay + ah) - max(by, ay))
-        if ix * iy > 4:
-            return True
-    return False
 
 
 def _overlap_area(rect: Tuple[int, int, int, int],
@@ -1561,6 +1390,11 @@ def draw_roi_results(img: np.ndarray,
     for idx, (ship, _box) in enumerate(entries):
         tid = int(getattr(ship, 'track_id', -1) or -1)
         track_ids.append(tid if tid >= 0 else idx)
+    # 第二十七轮：尾迹与检测框同色 → 尾迹的航迹号也必须参与同一份槽位分配，
+    # 否则"框的槽位"与"尾迹的槽位"可能落到不同的调色板槽上，颜色对不上。
+    for roi in roi_results:
+        for key in (roi.get('trails') or {}).keys():
+            track_ids.append(int(key))
     color_map = assign_track_colors(track_ids)
 
     def _color_of(idx: int) -> Tuple[int, int, int]:
@@ -1578,42 +1412,17 @@ def draw_roi_results(img: np.ndarray,
             length=max(12, int(min(x2_s - x1_s, y2_s - y1_s) * 0.24)),
             r=radius)
 
-    # ---- 3. 航迹尾迹（从检测框船尾顶点出发的鲜艳曲线，与自动检测一致）----
+    # ---- 3. 航迹尾迹（从检测框船尾顶点出发，与检测框同色）----
     for roi in roi_results:
         trails = roi.get('trails') or {}
         if not trails:
             continue
-        trail_color_map = assign_trail_colors([int(k) for k in trails.keys()])
         draw_track_trails(img, trails, scale_x, scale_y,
                           max_trails=max(1, len(trails)),
                           max_points=int(opts.get('max_trail_points', 10)),
                           thickness=max(4, thickness * 3),
-                          color_map=trail_color_map,
+                          color_map=color_map,
                           wake_offset=0)
-
-    # ---- 4. 高度尺寸标注（几何部分：尺寸线）----
-    dim_layouts: List[Optional[Dict]] = []
-    roi_box_rects = [(bx1, by1, bx2 - bx1, by2 - by1)
-                     for (_sh, (bx1, by1, bx2, by2)) in entries]
-    for idx, (ship, (x1_s, y1_s, x2_s, y2_s)) in enumerate(entries):
-        seg = getattr(ship, 'segmentation_info', None) or {}
-        seg_top = seg_bottom = None
-        if seg.get('valid'):
-            if seg.get('y_top') is not None:
-                seg_top = int(seg['y_top'] * scale_y)
-            if seg.get('y_bottom') is not None:
-                seg_bottom = int(seg['y_bottom'] * scale_y)
-        dim_layouts.append(_height_dimension_layout(
-            img, x1_s, y1_s, x2_s, y2_s, seg_top, seg_bottom, thickness,
-            avoid=[r for j, r in enumerate(roi_box_rects) if j != idx]))
-
-    dim_bands: List[Tuple[int, int, int, int]] = []
-    for idx, (ship, (x1_s, y1_s, x2_s, y2_s)) in enumerate(entries):
-        layout = dim_layouts[idx]
-        if layout is not None and opts.get('show_height_dimension', True):
-            band = _draw_height_dimension(img, layout, thickness)
-            if band:
-                dim_bands.append(band)
 
     # ---- 4.5 姿态角点（当前帧侧）---------------------------------
     #
@@ -1636,12 +1445,15 @@ def draw_roi_results(img: np.ndarray,
 
     # ---- 5. 文字阶段：信息卡片（整块在框外，每项独占一行）----
     placed: List[Tuple[int, int, int, int]] = []
+    # 各船的框（信息卡片要避开别的船的框，与自动检测一个口径）
+    roi_box_rects = [(x1_s, y1_s, x2_s - x1_s, y2_s - y1_s)
+                     for (_ship, (x1_s, y1_s, x2_s, y2_s)) in entries]
     for idx, (ship, (x1_s, y1_s, x2_s, y2_s)) in enumerate(entries):
         main_color = _color_of(idx)
         foreign_boxes = [r for j, r in enumerate(roi_box_rects) if j != idx]
         rect = _draw_ship_label(img, ship, x1_s, y1_s, x2_s, y2_s,
                                 main_color, fs_body, fs_small,
-                                avoid=dim_bands + foreign_boxes + placed)
+                                avoid=foreign_boxes + placed)
         if rect:
             placed.append(rect)
 
@@ -1653,7 +1465,6 @@ def default_draw_options() -> Dict:
     return {
         'show_labels': True,
         'show_trails': True,
-        'show_height_dimension': True,
         'show_segmentation': True,
         'show_match_points': True,
         'max_trails': 5,

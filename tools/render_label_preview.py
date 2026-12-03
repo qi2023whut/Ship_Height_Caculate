@@ -114,7 +114,6 @@ def main() -> int:
     opts = default_draw_options()
     opts['show_labels'] = True
     opts['show_trails'] = True
-    opts['show_height_dimension'] = True
     opts['show_segmentation'] = True
 
     out = draw_results(img.copy(), ships, {}, {'original_size': (1080, 1920)},

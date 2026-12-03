@@ -149,6 +149,49 @@ BASE_METRICS: Dict[str, int] = {
 #: 用户缩放系数（由界面上的「缩放」滑块控制）
 _UI_SCALE: float = 1.0
 
+# ----------------------------------------------------------------------
+# 自动缩放（第三十一轮需求1：**取消**按屏幕大小整体放大）
+# ----------------------------------------------------------------------
+#
+# 第二十九轮需求3 的做法是"按屏幕可用区域推导一个几何缩放系数，
+# 再与用户滑块相乘"：屏幕比 1920×1080 大多少，界面就整体放大多少。
+#
+# 第三十一轮用户指出"屏幕自动缩放没有处理好，这是个大问题"，
+# 并要求"使用主流软件的处理方式"。主流桌面软件
+# （Chrome / VS Code / JetBrains / Office）**都不这么做**：
+#
+# ==========================  ==========================================
+# 主流做法                    本项目的落实
+# ==========================  ==========================================
+# 字号、间距是**固定的逻辑像素**  不再按屏幕大小放大；物理 DPI 由
+#                            Qt 的 ``AA_EnableHighDpiScaling`` 负责
+# 窗口**铺满**屏幕可用区域      ``_fit_window_to_screen`` 填满工作区
+# 布局**自适应**（拉伸/滚动）    画面区吸收多余空间，操作面板宽度稳定
+# 用户缩放是**显式的浏览器式缩放** 保留「设置 → 外观 → 界面缩放」滑块，
+#                            它是唯一会整体放大界面的开关
+# ==========================  ==========================================
+#
+# 也就是说：**"自动缩放"这一层被取消了**，
+# ``compute_auto_scale`` 恒为 1.0（函数保留，避免调用方全部改造），
+# 实际生效的缩放 = 用户滑块。
+#
+#: 自动缩放系数（第三十一轮起**恒为 1.0**）
+_AUTO_SCALE: float = 1.0
+
+#: 自动缩放的下限（第三十一轮起与上限相同 —— 不再有"自动放大"）
+AUTO_SCALE_MIN = 1.0
+
+#: 自动缩放的上限（第三十一轮起与下限相同 —— 不再有"自动放大"）
+AUTO_SCALE_MAX = 1.0
+
+#: 设计基准分辨率（1920×1080 的逻辑像素）
+#:
+#: 第三十一轮起它**不再参与缩放计算**，只作为"这套布局是按多大屏幕
+#: 设计的"这一事实的记录，保留是为了让后来的人一眼看懂
+#: 布局里那些魔法数字（如 620 / 940）的来历。
+SCREEN_REF_WIDTH = 1920
+SCREEN_REF_HEIGHT = 1080
+
 #: 缩放滑块的最小值（百分比）
 UI_SCALE_MIN = 50
 
@@ -338,14 +381,134 @@ def set_ui_scale(scale: float) -> float:
     return _UI_SCALE
 
 
+# ----------------------------------------------------------------------
+# 自动缩放（屏幕自适应，第二十九轮需求3）
+# ----------------------------------------------------------------------
+def get_auto_scale() -> float:
+    """当前**自动缩放**系数
+
+    第三十一轮起**恒为 1.0** —— 界面不再按屏幕大小整体放大
+    （改用主流软件的处理方式：固定字号 + 窗口铺满 + 布局自适应）。
+    函数保留是为了让调用方（界面 mixin、验收脚本）不必大改。
+    """
+    return _AUTO_SCALE
+
+
+def set_auto_scale(scale: float) -> float:
+    """
+    设置自动缩放系数（会钳制到 ``[AUTO_SCALE_MIN, AUTO_SCALE_MAX]``）
+
+    第三十一轮起 ``AUTO_SCALE_MIN == AUTO_SCALE_MAX == 1.0``，
+    因此**任何输入都会被钳成 1.0** —— "自动缩放"这一层已经取消，
+    实际生效的缩放只由用户滑块决定。
+
+    :param scale: 目标系数（会被忽略）
+    :return: 实际生效的系数（恒为 1.0）
+    """
+    global _AUTO_SCALE
+    try:
+        value = float(scale)
+    except (TypeError, ValueError):
+        value = 1.0
+    if value != value or value <= 0:      # NaN / 非正数
+        value = 1.0
+    _AUTO_SCALE = min(AUTO_SCALE_MAX, max(AUTO_SCALE_MIN, value))
+    return _AUTO_SCALE
+
+
+def get_effective_scale() -> float:
+    """**实际生效**的缩放系数 = 自动缩放 × 用户缩放
+
+    第三十一轮起自动缩放恒为 1.0，所以实际生效的就是**用户滑块**的值
+    —— 与主流软件里"浏览器式缩放"是同一个概念：
+    用户想要更大更小的界面时，用那个唯一的缩放入口，而不是让程序
+    替用户猜一个"屏幕大就该放大"的比例。
+
+    界面里所有 ``scale_px`` / ``font_px`` / 样式表度量都走这个值。
+    """
+    return float(get_ui_scale()) * float(get_auto_scale())
+
+
+def compute_auto_scale(avail_width: int, avail_height: int) -> float:
+    """
+    根据屏幕**可用区域**推导自动缩放系数
+
+    .. deprecated:: 31
+        第三十一轮需求1：**恒返回 1.0**。
+
+    第二十九轮需求3 的做法是"屏幕比 1920×1080 大多少，界面就放大多少"
+    （2560×1440 → 1.33、3840×2160 → 1.50）。
+    用户指出这是个大问题，要求"使用主流软件的处理方式" ——
+    主流桌面软件（Chrome / VS Code / JetBrains）**不做几何缩放**：
+    字号固定、窗口铺满、布局自适应、物理 DPI 交给操作系统。
+
+    本函数保留（调用方不必大改），但**不再按屏幕大小放大**：
+    屏幕适配改由 :meth:`ScreenOpsMixin._fit_window_to_screen`
+    （窗口铺满可用区域）与布局的拉伸策略（画面区吸收多余空间）负责。
+
+    :param avail_width: 屏幕可用宽度（逻辑像素）
+    :param avail_height: 屏幕可用高度（逻辑像素）
+    :return: 恒为 1.0
+    """
+    return 1.0
+
+
+def screen_available_size(screen=None):
+    """
+    取屏幕的**可用区域**尺寸（逻辑像素）
+
+    "可用区域"是扣掉任务栏 /  docks 之后的区域，
+    窗口按它来摆才不会顶到任务栏上。
+
+    :param screen: :class:`QScreen`；None 表示用当前主屏幕
+    :return: ``(宽, 高)``；取不到返回 ``None``
+    """
+    try:
+        from PyQt5.QtWidgets import QApplication
+        if screen is None:
+            app = QApplication.instance()
+            if app is None:
+                return None
+            screen = app.primaryScreen()
+        if screen is None:
+            return None
+        geo = screen.availableGeometry()
+        return int(geo.width()), int(geo.height())
+    except Exception:
+        return None
+
+
+def apply_auto_scale_for_screen(screen=None) -> float:
+    """
+    按屏幕可用区域设置**自动缩放**系数（第二十九轮需求3）
+
+    第三十一轮（需求1）起这一层已被取消：
+    自动缩放恒为 1.0，屏幕适配改由"窗口铺满 + 布局自适应"负责。
+    函数保留是为了让启动路径（``UI/main_window.py``）不必大改。
+
+    :param screen: :class:`QScreen`；None 表示用当前主屏幕
+    :return: 实际生效的自动缩放系数（恒为 1.0）
+    """
+    size = screen_available_size(screen)
+    if size is None:
+        return get_auto_scale()
+    return set_auto_scale(compute_auto_scale(size[0], size[1]))
+
+
 def scale_px(value: int, scale: Optional[float] = None) -> int:
     """
     把基准逻辑像素换算成缩放后的值
 
     用于 Python 侧的布局边距 / 间距（QSS 覆盖不到的部分），
     这样用户缩放时布局间距也跟着变，视觉上才是等比缩放。
+
+    第二十九轮（需求3）：默认缩放系数改成**实际生效系数**
+    （自动缩放 × 用户缩放），大屏上组件才会整体放大。
+
+    第三十一轮（需求1）："自动缩放"被取消，实际生效系数 = 用户滑块。
+    也就是说这套度量**只反映用户的显式选择**，不再反映屏幕大小。
     """
-    s = get_ui_scale() if scale is None else float(scale)
+    s = get_effective_scale() if scale is None else float(scale)
     return max(1, int(round(value * s)))
 
 
@@ -367,7 +530,7 @@ def font_px(key: str, scale: Optional[float] = None) -> int:
     :param scale: 缩放系数；None 表示用当前生效值
     :return: 像素值
     """
-    s = get_ui_scale() if scale is None else float(scale)
+    s = get_effective_scale() if scale is None else float(scale)
     base = BASE_METRICS.get(key)
     if base is None:
         base = BASE_METRICS['font_body']
@@ -719,6 +882,15 @@ def _qss(d: dict, m: Dict[str, int]) -> str:
                 border: none;
                 background-color: transparent;
             }}
+            /* 分割条手柄：画面区 ↔ 控制面板（第二十三轮新增的横向分隔条）。
+               平时是一条细灰线，鼠标悬停变强调色 —— 让用户看得见
+               "这里可以拖" */
+            QSplitter::handle {{
+                background: {d['separator']};
+            }}
+            QSplitter::handle:hover {{
+                background: {d['accent']};
+            }}
 
             /* ---------- 进度条 / 滑块 ---------- */
             QProgressBar {{
@@ -874,7 +1046,7 @@ def get_stylesheet(dark: bool = False, scale: Optional[float] = None) -> str:
     :param scale: 用户缩放系数（None 表示用当前设置）
     """
     tokens = DARK if dark else LIGHT
-    s = get_ui_scale() if scale is None else float(scale)
+    s = get_effective_scale() if scale is None else float(scale)
     m = _metrics(s)
     check = _make_check_icon(dark)
     body = _qss(tokens, m)
@@ -962,7 +1134,7 @@ def apply_app_font(app, scale: Optional[float] = None) -> None:
     在 200% 缩放的屏幕上自动变大；QSS 里再按同一基准写 px，两者的观感一致。
     """
     from PyQt5.QtGui import QFont
-    s = get_ui_scale() if scale is None else float(scale)
+    s = get_effective_scale() if scale is None else float(scale)
     font = QFont()
     font.setFamilies([
         "-apple-system", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI",

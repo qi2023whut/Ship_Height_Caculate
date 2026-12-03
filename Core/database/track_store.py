@@ -154,35 +154,6 @@ class TrackStore:
             session_id=self._session_id,
         )
 
-    def save_observations(self, track, timestamp: str) -> None:
-        """
-        把航迹的整段历史观测写入数据库
-
-        用于"一段视频处理完后一次性补录"的场景。
-
-        :param track: TrackState 对象
-        :param timestamp: 时间戳
-        """
-        uid = self.track_uid(track.track_id)
-        history = list(getattr(track, 'history', []) or [])
-        if not history:
-            self.save_track(track, timestamp)
-            return
-
-        for obs in history:
-            self._db.insert_track_observation(
-                track_uid=uid,
-                frame_index=int(getattr(obs, 'frame_index', 0) or 0),
-                timestamp=getattr(obs, 'timestamp', '') or timestamp,
-                bbox=tuple(getattr(obs, 'bbox', (0, 0, 0, 0))),
-                confidence=float(getattr(obs, 'confidence', 0.0) or 0.0),
-                height=float(getattr(obs, 'height', 0.0) or 0.0),
-                raw_height=float(getattr(obs, 'raw_height', 0.0) or 0.0),
-                distance=float(getattr(obs, 'distance', 0.0) or 0.0),
-                is_predicted=bool(getattr(obs, 'is_predicted', False)),
-                session_id=self._session_id,
-            )
-
     # ------------------------------------------------------------------
     @staticmethod
     def _first_seen(track) -> str:
@@ -194,14 +165,3 @@ class TrackStore:
                 return ts
         return datetime.datetime.now().isoformat(timespec='seconds')
 
-    def close_session(self, status: str = 'ended') -> int:
-        """
-        结束当前会话，把所有航迹标记为结束
-
-        :param status: 结束状态标记
-        :return: 受影响的航迹数
-        """
-        try:
-            return self._db.end_session_tracks(self._session_id, status)
-        except Exception:
-            return 0

@@ -137,10 +137,10 @@ def _req1():
               for ax, ay in [(300, 380), (320, 380), (340, 380)])
     check('需求1：每个检测框的船尾顶点上都画了点', hit, '')
 
-    # ---- 1.5 颜色仍是独立的鲜艳尾迹调色板 ----
+    # ---- 1.5 颜色：第二十七轮起尾迹与检测框**同色** ----
     tid = 7
-    tmap = D.assign_trail_colors([tid])
-    trail_color = D.TRAIL_PALETTE[tmap[tid] % len(D.TRAIL_PALETTE)]
+    tmap = D.assign_track_colors([tid])
+    trail_color = D._ship_color(tmap[tid])
     box_color = D._ship_color(D.assign_track_colors([tid])[tid])
     ys, xs = np.nonzero(painted)
     px = img[ys, xs].astype(np.float64)
@@ -153,8 +153,8 @@ def _req1():
 
     gap_trail = float(np.abs(_chroma(bright) - _chroma(trail_color)).max())
     gap_box = float(np.abs(_chroma(bright) - _chroma(box_color)).max())
-    check('需求1：尾迹仍用尾迹调色板，且与检测框颜色明确区分',
-          gap_trail < 0.08 and gap_box > 0.12,
+    check('需求1：尾迹与检测框同色（第二十七轮新口径）',
+          gap_trail < 0.08 and gap_box < 0.08,
           f'实测 {bright.astype(int).tolist()}，尾迹色 {list(trail_color)}'
           f'（差 {gap_trail:.3f}），框色 {list(box_color)}（差 {gap_box:.3f}）')
 
@@ -354,8 +354,20 @@ def _req3():
 
 # ===========================================================================
 # 需求 4：ROI 区域要合适
+#
+# **第二十七轮（需求4）改写本组断言**（旧口径被新需求取代）：
+#
+# 旧口径（第十一轮）：ROI 锚在检测框底边，向上至少留 30 px、向下留 10 px 以上，
+#                     扩展量是写死的 30 / 15。
+# 新口径（第二十七轮）："水线检测的范围不要太大，就按照我设置的边缘 ROI 扩展中的
+#                     数值进行优化下边缘的提取；而且只在检测框的底边上下扩展该
+#                     数值，然后在这个区域内进行" ——
+#                     扩展量 = 界面上的「边缘 ROI 扩展」，**上下对称**，
+#                     检测只在这个窄带内进行。
+# 因此"向上至少 30 px"这条断言**不再成立**（默认扩展量是 12 px），
+# 改为断言"上下对称且等于用户设定的扩展量"。
 # ===========================================================================
-section('需求4：水线搜索 ROI 合适（第十一轮：锚在检测框下沿的 ROI-B）')
+section('需求4：水线搜索 ROI 合适（第二十七轮：按「边缘ROI扩展」对称扩展）')
 
 
 def _req4():
@@ -371,31 +383,30 @@ def _req4():
           ry1 <= seg_bottom <= ry2,
           f'ROI y[{ry1},{ry2}] / 船底 {seg_bottom}')
 
-    # ---- 4.2 ROI 向上留足空间（船体可能有一部分没入水面） ----
-    check('需求4：ROI 相对检测框底边向上至少留 30 px（覆盖没入水面的船体）',
-          by2 - ry1 >= 30,
-          f'向上 {by2 - ry1} px')
+    # ---- 4.2 ROI 上下**对称**扩展（第二十七轮新口径） ----
+    up_px = by2 - ry1
+    down_px = ry2 - by2
+    check('需求4：ROI 以检测框底边为中心上下对称扩展',
+          up_px == down_px and up_px >= 8,
+          f'向上 {up_px} px / 向下 {down_px} px')
 
-    # ---- 4.3 ROI 向下留一点空间（水面反光/船体下沉） ----
-    check('需求4：ROI 相对检测框底边向下留 10 px 以上',
-          ry2 - by2 >= 10,
-          f'向下 {ry2 - by2} px')
+    # ---- 4.3 扩展量就是「边缘 ROI 扩展」的数值 ----
+    expand = int(st['detector'].seg_edge_roi_expand_px)
+    check('需求4：ROI 扩展量 = 界面「边缘 ROI 扩展」的数值',
+          up_px == expand and down_px == expand,
+          f'ROI 扩展 {up_px}/{down_px} px / 边缘 ROI 扩展 {expand} px')
 
     # ---- 4.4 ROI 水平方向覆盖整条船宽 ----
     check('需求4：ROI 水平方向覆盖检测框的船体宽度',
           rx1 <= bx1 and rx2 >= bx2,
           f'ROI x[{rx1},{rx2}] / 框 x[{bx1},{bx2}]')
 
-    # ---- 4.5 ROI 锚在检测框底边（第十一轮的 ROI-B） ----
-    #
-    # 第十一轮：分割底边不再用来锚 ROI（它只是"先验"），水线搜索区域
-    # 固定锚在**检测框的下沿**，向上、向下各扩展一段 —— 区域小得多，
-    # 水线检测的精度更高。
+    # ---- 4.5 ROI 锚在检测框底边（ROI-B） ----
     from Core.waterline.optical_flow import ShipWaterlineDetector
     det = ShipWaterlineDetector(st['detector'].model)
     up = int(det.waterline_roi_up_offset)
     down = int(det.waterline_roi_down_offset)
-    check('需求4：ROI 锚在检测框底边（上下各扩展一段，第十一轮的 ROI-B）',
+    check('需求4：ROI 锚在检测框底边（上下各扩展一段，ROI-B）',
           ry1 == by2 - up and ry2 == by2 + down,
           f'ROI y[{ry1},{ry2}] / 框底 {by2} / 期望 [{by2 - up},{by2 + down}]')
 
@@ -405,6 +416,14 @@ def _req4():
           roi_def is not None and roi_def[3] - roi_def[1] == up + down
           and roi_def[3] - by2 == down,
           f'ROI y[{roi_def[1]},{roi_def[3]}] / 框底 {by2}')
+
+    # ---- 4.7 扩展量可由 set_roi_expand 改写（并同步上下） ----
+    det.set_roi_expand(30)
+    roi30 = det.get_waterline_search_roi(st['bbox'], st['img'].shape)
+    check('需求4：扩展量可改写，且上下同步变化',
+          roi30[1] == by2 - 30 and roi30[3] == by2 + 30
+          and det.waterline_roi_height == 60,
+          f'ROI y[{roi30[1]},{roi30[3]}] / 高 {det.waterline_roi_height}')
 
 
 # ===========================================================================

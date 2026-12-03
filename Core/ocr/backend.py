@@ -165,27 +165,6 @@ class OCREngine:
             return self._recognize_rapid(img)
         return []
 
-    def detect_only(self, img: np.ndarray) -> int:
-        """
-        只跑文本检测，返回检测到的文本框数量（不跑文字识别）。
-
-        用途：**整图兜底**时先用它探一下整图有没有文本框，
-        一个框都没有就完全不必再跑整幅图的文字识别（省掉最贵的一步）。
-
-        RapidOCR 支持 ``use_det/use_cls/use_rec`` 三个开关，可以只做检测。
-        """
-        if img is None or img.size == 0:
-            return 0
-        if self.actual_backend != OCRBackend.RAPID:
-            return -1
-        try:
-            # use_cls=False / use_rec=False → 只出检测框，不做方向分类与文字识别
-            results, _ = self.rapid_ocr(img, use_det=True, use_cls=False, use_rec=False)
-            return len(results or [])
-        except Exception as e:
-            print(f"[OCR] RapidOCR 仅检测失败: {e}")
-            return -1
-
     def recognize_detect_first(self, img: np.ndarray) -> Tuple[int, List[OCRTextItem]]:
         """
         **先检测后按需识别**：只跑一次文本检测，检测框为空时直接返回，

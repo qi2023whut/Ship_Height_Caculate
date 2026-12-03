@@ -242,10 +242,9 @@ def main() -> int:
         qapp.processEvents()
 
         holders = [('实时高度曲线', panel.canvas_live),
-                   ('高度序列', panel.canvas_height),
-                   ('相对误差', panel.canvas_error),
-                   ('误差分布', panel.canvas_hist),
-                   ('航迹对比', panel.canvas_track)]
+                   ('像素数值曲线', panel.canvas_pixel),
+                   ('相对误差（高度）', panel.canvas_error),
+                   ('误差分布（高度）', panel.canvas_hist)]
         for name, holder in holders:
             fig = getattr(holder, '_figure', None)
             if fig is None:

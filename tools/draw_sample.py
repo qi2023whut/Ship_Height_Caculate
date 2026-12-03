@@ -39,7 +39,7 @@ print(f'[AIS] 距离 = {dist:.2f} m（{note}）')
 
 detector = ShipDetector(model_path=find_model_file('best.pt'))
 detector.set_draw_options(show_labels=True, show_trails=True,
-                           show_height_dimension=True, show_segmentation=True)
+                           show_segmentation=True)
 
 drawn, ships, params = detector.detect_ships(img, distance_m=float(dist))
 print(f'[检测] 检出 {len(ships)} 艘船')

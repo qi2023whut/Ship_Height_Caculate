@@ -25,6 +25,7 @@
     D:/Anaconda_XQQ/envs/ship/python.exe tools/verify_round13_acceptance.py
 """
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -133,82 +134,143 @@ _alert_src = open(os.path.join(ROOT, 'UI', 'panels_alert.py'),
 check('CSV 导出里没有「已通知」列', '已通知' not in _alert_src)
 
 # ======================================================================
-section('B. 白色高度指示线：深色压边 + 白色主线两遍绘制')
+section('B. 高度尺寸标注已彻底移除（第二十轮：用户要求整个尺寸标注都去掉）')
 
-from Core.measurement.drawing import (BOX_HALO_COLOR, draw_results,  # noqa: E402
-                                      default_draw_options)
+from Core.measurement.drawing import draw_results, default_draw_options  # noqa: E402
 from Core.measurement.types import ShipDetectionResult  # noqa: E402
 
 _draw_src = open(os.path.join(ROOT, 'Core', 'measurement', 'drawing.py'),
                  encoding='utf-8').read()
-_fn_start = _draw_src.find('def _draw_height_dimension')
-_fn_body = _draw_src[_fn_start:_fn_start + 4000]
-check('高度尺寸线函数里先画深色压边再画白色主线',
-      'BOX_HALO_COLOR' in _fn_body
-      and _fn_body.count('_stroke(') >= 2,
-      f"_stroke 调用 {_fn_body.count('_stroke(')} 次")
-check('高度尺寸线函数签名没变（(img, layout, thickness)）',
-      'def _draw_height_dimension' in _fn_body
-      and 'thickness: int' in _fn_body.split(') ->', 1)[0])
+for _tok in ('_draw_height_dimension', 'height_dimension',
+             'show_height_dimension', '_height_dimension_layout'):
+    check(f'绘图层里没有「{_tok}」残留', _tok not in _draw_src)
 
-# ---- 真图验证：亮色船壳上，尺寸线位置必须同时有深色与白色像素 ----
+# ---- 真图验证：黑底图上画完检测结果，不该再出现任何白色箭头/尺寸线 ----
 _H, _W = 480, 640
-_img = np.full((_H, _W, 3), 235, np.uint8)          # 亮天空/亮船壳
-cv2.rectangle(_img, (240, 120), (400, 300), (245, 245, 245), -1)
+_img = np.full((_H, _W, 3), 30, np.uint8)            # 黑底
+cv2.rectangle(_img, (240, 120), (400, 300), (90, 90, 90), -1)
 _ship = ShipDetectionResult(bbox=(240, 120, 400, 300), confidence=0.9,
                              height=12.5, y_water=300, y_top=120,
                              used_distance=100.0)
 _out = draw_results(_img.copy(), [_ship], {}, {},
                      options=default_draw_options())
 
-# 尺寸线画在检测框右侧的 dim_x 附近；找出所有"非背景"的细线像素
-_edge = np.zeros((_H, _W), bool)
-for i in range(_H):
-    for j in range(_W - 1):
-        a = _out[i, j].astype(int)
-        b = _out[i, j + 1].astype(int)
-        if abs(int(a[0]) - int(b[0])) > 40 or abs(int(a[1]) - int(b[1])) > 40 \
-                or abs(int(a[2]) - int(b[2])) > 40:
-            _edge[i, j] = True
 _white = (_out[:, :, 0] > 235) & (_out[:, :, 1] > 235) & (_out[:, :, 2] > 235)
-_dark = (_out.max(axis=2) < 90)
-check('亮底图上画出了深色压边像素', int(_dark.sum()) > 0, f'{int(_dark.sum())} 个')
-check('亮底图上画出了白色主线像素', int(_white.sum()) > 0, f'{int(_white.sum())} 个')
+# 箭头原本是一条贴着船体高度（y_top→y_water）的白色竖线 + 两个箭头尖。
+# 白色像素本身还在（信息卡的文字就是白的），所以不能简单数白点，
+# 要看"有没有一条贯穿船体高度的白色竖线"。
+_longest = 0
+for _x in range(400, _W):
+    _run = 0
+    for _y in range(_H):
+        if _white[_y, _x]:
+            _run += 1
+            _longest = max(_longest, _run)
+        else:
+            _run = 0
+_ship_h = 300 - 120
+check('画面上不再有贯穿船体高度的白色尺寸线',
+      _longest < _ship_h * 0.5,
+      f'最长白色竖线 {_longest} px / 船高 {_ship_h} px')
 
-# 箭头不再要求 height > 0
-check('高度箭头不再以 height>0 为前提',
-      'ship.height > 0' not in _draw_src)
+# 绘制选项里也不该再有尺寸标注开关
+check('绘制选项里没有 show_height_dimension',
+      'show_height_dimension' not in str(default_draw_options()))
 
 # ======================================================================
-section('C. 检测结果面板：每行放三个数值')
+section('C. 检测结果面板：每行放多个数值')
 
 _res_src = open(os.path.join(ROOT, 'UI', 'mixins', 'result_ops.py'),
                  encoding='utf-8').read()
-_card = _res_src.split('def _ship_card_html', 1)[1][:12000]
-# 卡片里有两张表：外层是标题行，内层才是"每行三个数值"的数据网格
-_table = _card.rsplit('<table', 1)[1].split('</table>', 1)[0]
-_rows = [r for r in _table.split('<tr>') if '<td' in r]
+_card_src = _res_src.split('def _ship_card_html', 1)[1]
+_card_src = _card_src.split('\n    def ', 1)[0]  # 只取函数本体
+
+# 直接**渲染**一张真实的卡片出来核对（比在源码里抠字符串可靠得多）
+from UI.mixins.result_ops import ResultOpsMixin  # noqa: E402
+from UI.style import html_tokens  # noqa: E402
 
 
-def _colspan_sum(row_html):
-    """一行的实际列数 = 各单元格 colspan 之和"""
-    import re as _re
-    _total = 0
-    for _m in _re.finditer(r"<td[^>]*>", row_html):
-        _tag = _m.group()
-        _cs = _re.search(r"colspan='(\d+)'", _tag)
-        _total += int(_cs.group(1)) if _cs else 1
-    return _total
+class _Stub:
+    """_ship_card_html 只用到 self.detector，给个空的即可"""
+    detector = None
 
 
-_col_counts = [_colspan_sum(_r) for _r in _rows]
-check('结果表格每个数据行都占满 6 列（3 组标签+值）',
-      bool(_col_counts) and all(_c == 6 for _c in _col_counts),
-      f'各行列数 {_col_counts}')
-check('表格里真的有三值并排的行',
-      _card.count("colspan='3'") >= 2 or _card.count("colspan='5'") >= 1)
-check('值单元格不用 nowrap 强制不换行',
-      'nowrap' not in _card.split('value_cell = ', 1)[1].split(')', 1)[0])
+_ship = ShipDetectionResult(bbox=(10, 20, 210, 120), confidence=0.93,
+                            height=12.34, y_water=120, y_top=20,
+                            used_distance=1000.0, mmsi='413289060',
+                            raw_height=12.50)
+_ship.segmentation_info = {'valid': True, 'delta_h_edge': 0.12,
+                           'y_top': 210, 'y_bottom': 260, 'pixel_height': 50}
+_ship.edge_info = {'waterline_method': 'optical_flow',
+                   'waterline_confidence': 0.85}
+_html = ResultOpsMixin._ship_card_html(_Stub(), _ship, 0,
+                                       html_tokens(), '船舶 1')
+
+# 第二十四轮起卡片改成**每行若干项同行**（「标签：数值」）：
+# 表头一行（船号 + 置信度 / 高度 / MMSI）
+# 明细第一行（原始高度 / 测量高度 / 平滑高度）
+# 明细第二行（改正量 / 距离 / 水线方法 / 水线置信度）
+# 第二十八轮起追加第四行（水线判据 / 透视偏差）—— 见 docs/整理说明.md §二十九
+_parts = _html.split("<div style='padding: 5px 0;")
+_rows = []
+for _p in _parts[1:]:
+    _body = _p.split('>', 1)[1] if '>' in _p else _p
+    _rows.append(_body.split("</div>")[0])
+
+
+def _row_items(row_html):
+    """一行里的所有项（去标签后的纯文本）"""
+    out = []
+    for chunk in row_html.split('&nbsp;&nbsp;&nbsp;'):
+        chunk = chunk.strip()
+        if chunk:
+            out.append(re.sub(r"<[^>]+>", "", chunk).strip())
+    return out
+
+
+_items = [_row_items(r) for r in _rows]
+
+
+def _labels(row_items):
+    return [i.split('：')[0] for i in row_items]
+
+
+# **整张卡片里没有 colspan**：
+# Qt 的表格布局会把跨列单元格的宽度缺口全压到跨列起始的那一列上，
+# 那一列被挤到最窄 → 中文竖排乱码。
+check('结果卡片里没有跨列单元格（Qt 布局会把该列压成竖排）',
+      'colspan' not in _html,
+      f'卡片里出现 {len(_rows)} 行')
+check('结果卡片不再用表格排版（表格会被压成竖排中文）',
+      '<table' not in _html and '<td' not in _html, '')
+check('结果卡片是四行（表头一行 + 明细两行 + 判据/透视一行）',
+      len(_rows) == 4, f'{len(_rows)} 行')
+check('表头一行：船号 + 置信度 + 高度 + MMSI',
+      len(_items) == 4 and _items[0]
+      and _items[0][0] == '船舶 1'
+      and _labels(_items[0][1:]) == ['置信度', '高度', 'MMSI'],
+      str(_items[0] if _items else []))
+check('明细第一行：原始高度 / 测量高度 / 平滑高度',
+      len(_items) == 4
+      and _labels(_items[1]) == ['原始高度', '测量高度', '平滑高度'],
+      str(_items[1] if len(_items) > 1 else []))
+check('明细第二行：改正量 / 距离 / 水线方法 / 水线置信度',
+      len(_items) == 4
+      and _labels(_items[2]) == ['改正量', '距离', '水线方法', '水线置信度'],
+      str(_items[2] if len(_items) > 2 else []))
+check('第四行：水线判据 / 透视偏差（第二十八轮新增）',
+      len(_items) == 4
+      and _labels(_items[3]) == ['水线判据', '透视偏差'],
+      str(_items[3] if len(_items) > 3 else []))
+check('结果卡片按交付样例列出全部字段',
+      all(g in _html for g in ('置信度', '高度', 'MMSI', '原始高度',
+                               '测量高度', '平滑高度', '距离', '改正量',
+                               '水线方法', '水线置信度')),
+      '')
+check('结果卡片不再展示检测框像素坐标（第二十一轮起删除）',
+      '检测框 (' not in _html, '')
+check('每一项整体 nowrap（「标签：数值」不会被拆到两行）',
+      all("<span style='white-space: nowrap;'>" in r for r in _rows), '')
 
 # ======================================================================
 section('D. 用户数据从 C 盘搬进项目内')
@@ -413,8 +475,11 @@ _kp, _d = _corr_far._reference_features(
 _n = 0 if _d is None else len(_d)
 check('构造的远景参考帧在掩膜内确实特征不足',
       _n0 < _corr_far.min_matches, f'{_n0} < {_corr_far.min_matches}')
-check('自动远景参考帧已降级为整帧重检并凑够特征',
-      _n >= _corr_far.min_matches, f'{_n} 个')
+# 第二十二轮交付：角点检测范围必须限定在
+# 「检测框 上下左右各扩展 N 像素」之内 —— **不再**降级为整帧重检
+# （整帧重检虽排除文字，角点仍然落在船框之外）。
+check('自动远景参考帧不再降级为整帧重检（特征不足就如实不足）',
+      _n < _corr_far.min_matches, f'{_n} 个')
 
 _corr_manual = ShipAttitudeErrorCorrector()
 _corr_manual.reference_source = 'manual'

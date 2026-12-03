@@ -6,6 +6,7 @@
 方法体从原 UI/main_window.py 原样搬运，行为保持不变。
 """
 from .common import *  # noqa: F401,F403
+from UI.prefs import DETECT_HZ_STEPS
 from UI.style import (apply_app_font, get_stylesheet,
                       get_ui_scale, resolve_dark, scale_px, set_role,
                       set_ui_scale)
@@ -42,6 +43,8 @@ class UiBuildersMixin:
         # ========== 左侧：画面显示区 ==========
         left_widget = self._create_left_panel()
         main_splitter.addWidget(left_widget)
+        # 记住左面板（第三十一轮：布局体检与验收脚本要用到）
+        self.left_panel = left_widget
 
         # ========== 右侧：信息显示区 ==========
         right_widget = self._create_right_panel()
@@ -54,7 +57,13 @@ class UiBuildersMixin:
         # 记住右面板（全屏时要把它藏起来，见 ViewOpsMixin）
         self.right_panel = right_widget
 
-        # 设置分割器比例：右侧略宽（操作项多），两侧都能随窗口等比伸缩
+        # 第三十一轮（需求1）：**主流软件的布局方式**
+        #
+        # * 字号、间距一律固定，**不按屏幕大小整体放大**
+        #   （物理 DPI 由 Qt 的高 DPI 支持负责）；
+        # * 窗口**铺满**屏幕可用区域（见 ScreenOpsMixin）；
+        # * 两侧面板随窗口**自适应拉伸**（多余空间按 42 : 58 分配），
+        #   画面区因此在大屏上真的变大，而不是把整块界面等比放大。
         main_splitter.setStretchFactor(0, 42)
         main_splitter.setStretchFactor(1, 58)
         main_splitter.setSizes([scale_px(620), scale_px(940)])
@@ -65,13 +74,13 @@ class UiBuildersMixin:
         if detector is None or not hasattr(detector, 'set_draw_options'):
             return
         try:
-            count = 10
+            count = 1
             combo = getattr(self, 'trail_count_combo', None)
             if combo is not None:
                 try:
                     count = int(combo.currentText())
                 except (ValueError, TypeError):
-                    count = 10
+                    count = 1
             count = max(1, min(100, count))
             # 尾迹点数（滑动窗口长度）：用户可手动输入，默认 30。
             # 超出这个数量的历史点直接丢掉，只保留最新的那些。
@@ -329,6 +338,19 @@ class UiBuildersMixin:
                 prefs.save()
             except Exception:
                 pass
+        self._rebuild_ui(keep_scale_percent=int(round(scale * 100)))
+
+    def _rebuild_ui(self, keep_scale_percent: Optional[int] = None) -> None:
+        """按当前生效的缩放系数**重建整个界面**
+
+        第二十九轮（需求3）：这个方法从 :meth:`_on_ui_scale_changed` 里
+        拆出来，供"屏幕变了 → 自动缩放变了"共用 ——
+        两者的差别只是缩放系数从哪来（滑块 / 屏幕），
+        重建的过程完全一样。
+
+        :param keep_scale_percent: 重建后把缩放滑块指回这个百分比；
+            None 表示沿用当前用户缩放
+        """
         app = QApplication.instance()
         if app is not None:
             apply_app_font(app)
@@ -338,10 +360,11 @@ class UiBuildersMixin:
 
         # 重建前先把当前状态抓下来（缩放滑块本身也要保留当前值）
         state = self._capture_ui_state()
-        try:
-            state['ui_scale'] = int(round(scale * 100))
-        except Exception:
-            pass
+        if keep_scale_percent is not None:
+            try:
+                state['ui_scale'] = int(keep_scale_percent)
+            except Exception:
+                pass
 
         try:
             # 先摘掉检测器上的回调：旧的预警面板马上要被销毁，
@@ -411,6 +434,21 @@ class UiBuildersMixin:
         layout.setSpacing(2)  # 减小间距
         layout.setContentsMargins(1, 1, 1, 1)  # 最小化边距
 
+        # ---- 画面 / 控制面板之间的**横向分隔条** ------------------
+        #
+        # 交付要求："检测画面中现在可以左右拖动画面以调整界面大小；
+        # 也可增加一个实现上下拖动画面，调整大小的" ——
+        # 左右调画面宽度由**主分割条**（画面区 ↔ 右侧面板）负责，
+        # 这里补一条**横向分隔条**，让画面区的高度也能上下拖动调整。
+        #
+        # 用 QSplitter 而不是 QVBoxLayout：布局里的控件比例是写死的，
+        # 只有分割条才能让用户自己拖。
+        self.left_splitter = QSplitter(Qt.Vertical)
+        self.left_splitter.setObjectName("leftSplitter")
+        # 不允许把某一侧拖没（否则画面区会缩成一条缝）
+        self.left_splitter.setChildrenCollapsible(False)
+        self.left_splitter.setHandleWidth(max(4, scale_px(6)))
+
         # 画面显示标签
         # 使用支持拖拽的 Label 组件
         # （RoiCanvasLabel = 拖拽 + 画中画 + 手动绘制检测框）
@@ -419,6 +457,8 @@ class UiBuildersMixin:
         self.frame_label.rois_changed.connect(self._on_rois_changed)
         self.frame_label.erase_regions_changed.connect(
             self._on_erase_regions_changed)
+        # 点姿态参考图的画中画 → 弹出"全屏查看参考图"的选项
+        self.frame_label.pip_clicked.connect(self._on_reference_pip_clicked)
         self.frame_label.setAlignment(Qt.AlignCenter)
         self.frame_label.setMinimumSize(300, 450)
         self.frame_label.setObjectName("videoSurface")
@@ -443,7 +483,8 @@ class UiBuildersMixin:
         # 被参考图占走，待测图上的检测框被压得很小。现在参考图改成
         # 画中画：主画面始终是待测图，参考图缩成右下角的小窗，
         # 角点（匹配点）标在小窗里。
-        layout.addWidget(self.frame_label)
+        # 画面放进横向分隔条的上半区（用户可上下拖动调整画面高度）
+        self.left_splitter.addWidget(self.frame_label)
 
         # 控制面板
         control_panel = QFrame()
@@ -584,7 +625,21 @@ class UiBuildersMixin:
         # 139px，中文提示会被省略号截掉一多半（实测「手动」两字直接看不见）。
         # 状态胶囊的宽度直接决定提示信息能不能读全，所以频率让位。
         self.freq_combo = QComboBox()
-        self.freq_combo.addItems(["1Hz", "2Hz", "5Hz", "10Hz"])
+        #
+        # 第二十八轮需求4：条目必须带**整型数据**（item data）。
+        #
+        # 以前这里是 ``addItems(["1Hz", ...])`` —— 只有文字、没有 data，
+        # 于是 ``combo.findData(int(prefs.detect_hz))`` 永远返回 -1，
+        # "恢复上次的检测频率"这一步**静默失效**：
+        # 偏好里存的是 2 Hz，工具栏却一直显示 1 Hz，
+        # 而内部 ``self.detect_hz`` 用的又是 2 Hz ——
+        # 界面显示与实际生效的频率对不上。
+        #
+        # 现在每个条目都带 data（1 / 2 / 5 / 10 Hz），
+        # findData 能对上，设置页与工具栏也能互相同步。
+        for hz in DETECT_HZ_STEPS:
+            self.freq_combo.addItem(f'{hz}Hz', int(hz))
+        # 默认 1 Hz（与 UI/prefs.py 里 detect_hz 的默认值一致）
         self.freq_combo.setCurrentIndex(0)
         self.freq_combo.currentIndexChanged.connect(self._on_freq_changed)
         self.freq_combo.setEnabled(False)  # 初始禁用，视频播放时启用
@@ -720,12 +775,99 @@ class UiBuildersMixin:
         video_progress_layout.addWidget(bar_host, 1, 0)
         control_layout.addLayout(video_progress_layout)
 
-        layout.addWidget(control_panel)
+        # 控制面板外面套一层**滚动区域**：分隔条往下拖时控制面板会变矮，
+        # 内容装不下就出滚动条，而不是被裁掉一半（"组件超出框"）。
+        ctrl_scroll = QScrollArea()
+        ctrl_scroll.setWidgetResizable(True)
+        ctrl_scroll.setFrameShape(QScrollArea.NoFrame)
+        ctrl_scroll.setObjectName("controlScroll")
+        ctrl_scroll.setWidget(control_panel)
+
+        # 控制面板放进横向分隔条的下半区
+        self.left_splitter.addWidget(ctrl_scroll)
+        layout.addWidget(self.left_splitter)
+
+        # 初始比例：画面占大头，控制面板按自身内容高度
+        # （控制面板内容多，sizeHint 高度大；给它固定高度，
+        #   画面区就能把窗口里剩下的空间全吃掉）
+        #
+        # 第二十六轮修的 bug：默认打开界面时，**视频百分比进度条显示不全**，
+        # 得往下滚动才能找到。原因是控制面板的默认高度按"没打开视频"算的
+        # —— 滑块 / 时间标签 / 百分比条在没打开视频时是隐藏的，
+        # Qt 的 sizeHint 不计隐藏控件，于是面板被"量矮"了；
+        # 一打开视频，进度区就长出来把面板撑高，超出可视高度 →
+        # 进度条被挤到折叠线以下。
+        #
+        # 真正的"量一次"必须等界面**显示出来**之后做：
+        # 构建期控件还没被 polish，隐藏→显示不会触发布局重算，
+        # 量出来的还是旧高度。所以这里先按 320 px 起步，
+        # 再由 _reserve_control_panel_height() 在首次显示后修正。
+        ctrl_h = scale_px(320)
+        # 控制面板允许被拖矮（矮了就出滚动条），但不许被拖没
+        ctrl_scroll.setMinimumHeight(scale_px(90))
+        self.left_splitter.setStretchFactor(0, 1)
+        self.left_splitter.setStretchFactor(1, 0)
+        self.left_splitter.setSizes([scale_px(760), ctrl_h])
 
         # 记住控制面板（全屏时要把它藏起来，见 ViewOpsMixin）
         self.control_panel = control_panel
+        # 记住滚动区域 —— 全屏时藏的是它（连着面板一起消失）
+        self.control_scroll = ctrl_scroll
 
         return widget
+
+    def _reserve_control_panel_height(self):
+        """把"控制面板全部内容都在"的高度钉成最小高度（**首次显示后**调用）
+
+        第二十六轮修的 bug：默认打开界面时，视频百分比进度条显示不全，
+        得往下滚动才能找到。原因是控制面板的默认高度按"没打开视频"算的 ——
+        滑块 / 时间标签 / 百分比条在没打开视频时是隐藏的，Qt 的 sizeHint
+        不计隐藏控件，于是面板被"量矮"了；一打开视频，进度区就长出来
+        把面板撑高，超出可视高度，进度条被挤到折叠线以下。
+
+        这里把进度区临时显示出来量一次**真实**高度，钉成面板的最小高度：
+        之后无论进度区显不显示，面板都按这个高度申请空间，
+        默认打开即可完整显示，不需要滚动去找。
+
+        必须在界面**显示出来之后**调用：构建期控件还没被 polish，
+        隐藏→显示不会触发布局重算，量出来的仍是旧高度。
+        """
+        panel = getattr(self, 'control_panel', None)
+        scroll = getattr(self, 'control_scroll', None)
+        if panel is None or scroll is None:
+            return
+        widgets = (getattr(self, 'video_slider', None),
+                   getattr(self, 'video_time_label', None),
+                   getattr(self, 'progress_bar', None))
+        widgets = [w for w in widgets if w is not None]
+        was_visible = [w.isVisible() for w in widgets]
+        for w in widgets:
+            w.setVisible(True)
+        layout = panel.layout()
+        if layout is not None:
+            layout.invalidate()
+        try:
+            full_h = int(panel.sizeHint().height())
+        except Exception:
+            full_h = 0
+        finally:
+            for w, vis in zip(widgets, was_visible):
+                w.setVisible(vis)
+            if layout is not None:
+                layout.invalidate()
+        if full_h <= 0:
+            return
+        full_h = max(scale_px(120), min(full_h, scale_px(360)))
+        panel.setMinimumHeight(full_h)
+        # 让分隔条按新的最小高度重新分配（画面区吃掉剩下的空间）
+        try:
+            sizes = self.left_splitter.sizes()
+            if len(sizes) == 2:
+                total = sizes[0] + sizes[1]
+                video_h = max(scale_px(200), total - full_h)
+                self.left_splitter.setSizes([video_h, full_h])
+        except Exception:
+            pass
 
     @staticmethod
     def _wrap_in_scroll(content):
@@ -843,18 +985,14 @@ class UiBuildersMixin:
         layout.addWidget(ais_card)
 
         # ── 新增加的检测触发按钮 ──
-        self.main_measure_btn = QPushButton("执行综合测量与高度计算")
+        #
+        # 用途直接写进按钮标题（交付要求"组件后面标注（图片检测需点击该按钮）"），
+        # 不再另起一行说明文字 —— 下方提示一律不给。
+        self.main_measure_btn = QPushButton(
+            "执行综合测量与高度计算（图片检测需点击该按钮）")
         self.main_measure_btn.setMinimumHeight(scale_px(45))
         self.main_measure_btn.clicked.connect(self._on_main_measure_clicked)
         layout.addWidget(self.main_measure_btn)
-
-        # 按钮用途提示：这个按钮只服务图片检测，视频是逐帧自动测量的
-        measure_hint = QLabel(
-            "仅用于图片检测：先选图 → 填好距离 → 点本按钮出高度；"
-            "视频为逐帧自动测量，无需点击。")
-        measure_hint.setProperty("role", "caption")
-        measure_hint.setWordWrap(True)
-        layout.addWidget(measure_hint)
 
         # 硬件接口控制卡片（保留）
         hardware_card = self._create_hardware_control_card()
@@ -1243,17 +1381,20 @@ class UiBuildersMixin:
 
         # ── 第四行：MMSI 验证状态 + 结果 / 错误状态 ───────────────
         #
-        # 「目标在库中 / 不在库」和「距离：XXX」这两条提示**必须完整可见**，
-        # 所以各占一格、横向并排：MMSI 状态放在标签列（窄），
-        # 结果提示横跨后三列（宽，长句子有地方折行）。
+        # 「目标在库中 / 不在库」和「距离：XXX …」这两条提示**必须同处一行**，
+        # 横向并排：MMSI 状态放在标签列（窄，文字短），
+        # 结果提示横跨后三列（宽）。
+        #
+        # 两个提示都**不换行**：交付要求"注意显示信息不要分行"。
+        # 结果提示用 ElidedLabel —— 放不下时从**尾部**截成省略号，
+        # 但前面的 ✅ 图标和"距离: xxx m"始终看得见，完整内容进 tooltip。
+        # 普通 QLabel 在这里会把整行撑宽，把卡片顶出面板。
         self.ais_mmsi_status = QLabel("等待输入...")
-        self.ais_mmsi_status.setWordWrap(True)
+        self.ais_mmsi_status.setWordWrap(False)
         self.ais_mmsi_status.setMinimumWidth(scale_px(80))
         layout.addWidget(self.ais_mmsi_status, 3, 0)
 
-        self.ais_result_label = QLabel("")
-        self.ais_result_label.setWordWrap(True)
-        self.ais_result_label.setMinimumWidth(scale_px(80))
+        self.ais_result_label = ElidedLabel("")
         layout.addWidget(self.ais_result_label, 3, 1, 1, 3)
 
         # 设置列伸缩：路径框 / 状态文字吸收多余宽度，标签与按钮保持内容宽度
@@ -1438,8 +1579,7 @@ class UiBuildersMixin:
         self.ships_result_text.setHorizontalScrollBarPolicy(
             Qt.ScrollBarAlwaysOff)
         self.ships_result_text.setToolTip(
-            "「检测框」按 (左上角x, 左上角y) → (右下角x, 右下角y) 给出，"
-            "坐标为原图像素。")
+            "船舶测量参数按「测高结果 / 目标与测距 / 水线检测 / 分割精化」分组展示。")
         self.ships_result_text.setText("等待检测...")
         layout.addWidget(self.ships_result_text)
 
@@ -1824,11 +1964,33 @@ class UiBuildersMixin:
         self.seg_roi_expand_spin.setToolTip(
             "在检测框的上边缘与下边缘各向外扩展这么多像素，形成两条窄带；\n"
             "只在这两条窄带（桅杆顶 / 水线）里再做一次精细分割，\n"
-            "像素高度因此更准。0 = 关闭 ROI 精细分割。"
+            "像素高度因此更准。0 = 关闭 ROI 精细分割。\n"
+            "第二十七轮起，同一个数值还决定**水线搜索区域**：\n"
+            "检测框底边上下各扩展这么多像素，水线只在该区域内判定。"
         )
         self.seg_roi_expand_spin.valueChanged.connect(
             self._on_seg_roi_expand_changed)
         roi_row.addWidget(self.seg_roi_expand_spin, 1)
+
+        # 角点（姿态特征）检测范围：检测框上下左右各扩展 N 像素。
+        # 第二十二轮交付："角点检测的范围…就在船舶检测框范围之内
+        # （上下左右各扩展 N 个像素，N 可设置、可与边缘 ROI 扩展
+        # 保持一致的数值）" —— 默认与上面的边缘 ROI 扩展同一个值，
+        # 改动其中一个时另一个跟着同步。
+        roi_row.addWidget(QLabel("  角点检测扩展:"))
+        self.corner_roi_expand_spin = QSpinBox()
+        self.corner_roi_expand_spin.setRange(0, 200)
+        self.corner_roi_expand_spin.setValue(12)
+        self.corner_roi_expand_spin.setSuffix(" px")
+        self.corner_roi_expand_spin.setToolTip(
+            "姿态改正的角点（特征点）检测范围：\n"
+            "只在船舶检测框**上下左右各扩展这么多像素**的范围内找角点，\n"
+            "范围之外一律不检测 —— 画面上的 OSD 文字因此不会被当成角点。\n"
+            "默认值与「边缘 ROI 扩展」一致，改动其中一个另一个同步。"
+        )
+        self.corner_roi_expand_spin.valueChanged.connect(
+            self._on_corner_roi_expand_changed)
+        roi_row.addWidget(self.corner_roi_expand_spin, 1)
         roi_row.addStretch()
         seg_layout.addLayout(roi_row)
 
@@ -1862,13 +2024,14 @@ class UiBuildersMixin:
         trail_count_row.setSpacing(6)
         trail_count_row.addWidget(QLabel("  航迹条数:"))
         self.trail_count_combo = QComboBox()
-        # 与「尾迹点数」一致：默认 10，且允许手动输入数量（1 ~ 100）
+        # 默认 1 条（第二十四轮改：启动时只显示 1 条航迹），
+        # 但仍然允许手动输入数量（1 ~ 100），也可从下拉里选。
         self.trail_count_combo.setEditable(True)
         self.trail_count_combo.addItems(["1", "3", "5", "8", "12"])
-        self.trail_count_combo.setCurrentText("10")
+        self.trail_count_combo.setCurrentText("1")
         self.trail_count_combo.setToolTip(
             "同时显示多少条历史航迹的尾迹。\n"
-            "默认 10；可以直接输入数字（1 ~ 100）。")
+            "默认 1；可以直接输入数字（1 ~ 100）。")
         self.trail_count_combo.setValidator(QIntValidator(1, 100, self))
         self.trail_count_combo.currentTextChanged.connect(self._on_trail_options_changed)
         trail_count_row.addWidget(self.trail_count_combo)
@@ -2122,17 +2285,30 @@ class UiBuildersMixin:
         horizontal_header.setSectionResizeMode(QHeaderView.Interactive)
         horizontal_header.setHighlightSections(False)
         horizontal_header.setSortIndicatorShown(True)
-        self.db_table.setColumnWidth(0, 80)   # ID 列继续加宽一点
-        self.db_table.setColumnWidth(1, 60)   # 来源
+        self.db_table.setColumnWidth(0, scale_px(80))   # ID 列
+        self.db_table.setColumnWidth(1, scale_px(60))   # 来源
 
-        # 绝对写死时间列和 MMSI 列的宽度
-        self.db_table.setColumnWidth(2, 220)  # 时间 (加宽到 220，显示完整 yyyy-mm-dd hh:mm:ss)
-        self.db_table.setColumnWidth(3, 150)  # MMSI (加宽到 150，显示完整 9 位号码)
-        self.db_table.setColumnWidth(12, 160)  # 航迹
+        # 时间列和 MMSI 列的宽度（跟着缩放走，否则大屏上字被裁）
+        self.db_table.setColumnWidth(2, scale_px(220))  # yyyy-mm-dd hh:mm:ss
+        self.db_table.setColumnWidth(3, scale_px(150))  # 9 位 MMSI
+        self.db_table.setColumnWidth(12, scale_px(160))  # 航迹
+        # 第二十九轮（需求3）：**最后一列随窗口宽度伸展** ——
+        # 以前 13 列全是固定宽度，窗口拉宽到 4K 屏时，
+        # 表格右边空出一大片，界面看着"只占某一个地方"。
+        # 让最后一列吃掉剩余空间，表格就铺满整个面板。
+        horizontal_header.setSectionResizeMode(12, QHeaderView.Stretch)
+        # 反过来，表格**比面板窄的时候也不能把列挤扁** ——
+        # 13 列加起来约 1400 px，面板只有 640 px，
+        # Qt 会把每列按比例压到 ~48 px，表头文字只剩"…"。
+        # 给表格一个"列宽之和"的下限，多出来的部分由滚动条承担
+        # （这一页本来就套在滚动区域里，横向滚是允许的）。
+        _min_table_w = sum(self.db_table.columnWidth(i)
+                           for i in range(self.db_table.columnCount()))
+        self.db_table.setMinimumWidth(_min_table_w)
 
         layout.addWidget(self.db_table, 1)
 
-        # --- 3. 复用定位 / 选中航迹按钮区 ---
+        # --- 3. 复用定位按钮区 ---
         locate_layout = QHBoxLayout()
         self.db_locate_btn = QPushButton("复用定位")
         self.db_locate_btn.setProperty("variant", "secondary")
@@ -2140,17 +2316,9 @@ class UiBuildersMixin:
         self.db_locate_btn.setEnabled(False)  # 初始禁用，选中行后启用
         locate_layout.addWidget(self.db_locate_btn)
 
-        # 选中航迹 → 直接跳到「精度统计」按这条航迹统计。
-        # 没有这一步，"选中航迹"就只是个说法：表格里能看见航迹号，
-        # 但没法拿它去做任何事。
-        self.db_track_stats_btn = QPushButton("统计选中航迹")
-        self.db_track_stats_btn.setProperty("variant", "secondary")
-        self.db_track_stats_btn.setToolTip(
-            "把当前选中行所属的整条航迹送到「精度统计」，\n"
-            "按这条航迹单独统计高度误差与抖动")
-        self.db_track_stats_btn.clicked.connect(self._on_database_stats_track)
-        self.db_track_stats_btn.setEnabled(False)
-        locate_layout.addWidget(self.db_track_stats_btn)
+        # 注：第二十五轮起删除了「统计选中航迹」按钮 ——
+        # 「选中航迹」这条统计口径已整条移除（「精度统计」的下拉里
+        # 也没有这个选项了），留着一个点下去没反应的按钮比没有更糟。
         locate_layout.addStretch()
         layout.addLayout(locate_layout)
 

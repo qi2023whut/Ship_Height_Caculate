@@ -135,15 +135,22 @@ try:
 
     label = RoiCanvasLabel()
     label.resize(400, 300)
-    # 造一张 200x100 的画面，居中显示（控件 400x300 → 画面 200x100 居中）
+    # 造一张 200x100 的画面（画面按控件大小**等比缩放**显示）
     img = QImage(200, 100, QImage.Format_RGB888)
     img.fill(QColor(20, 20, 20))
     label.setPixmap(QPixmap.fromImage(img))
     label.set_image_size(200, 100)
     label.set_draw_enabled(True)
 
-    # 画面在控件里的左上角 = ((400-200)//2, (300-100)//2) = (100, 100)
-    # 拖一个框：控件 (110,110) → (210,160) ⇒ 图像 (10,10) → (110,60)
+    # 画面在控件里的实际矩形（等比缩放后居中）：控件 400x300、画面 200x100
+    # → 放大 2 倍铺满宽度 → 400x200，纵向居中 → (0, 50, 400, 200)
+    px, py, pw, ph = label._pixmap_geometry()
+    check('画面按控件大小等比缩放居中',
+          (pw, ph) == (400, 200) and (px, py) == (0, 50),
+          f'画面矩形 = {(px, py, pw, ph)}')
+
+    # 拖一个框：控件 (110,110) → (210,160)
+    # ⇒ 图像 (110-0)*200/400=55, (110-50)*100/200=30 → (105, 55)
     from PyQt5.QtGui import QMouseEvent
     from PyQt5.QtCore import QEvent
 
@@ -161,10 +168,10 @@ try:
     if rois:
         x1, y1, x2, y2 = rois[0]
         check('ROI 图像坐标换算正确',
-              abs(x1 - 10) <= 1 and abs(y1 - 10) <= 1 and
-              abs(x2 - 110) <= 1 and abs(y2 - 60) <= 1, str(rois))
+              abs(x1 - 55) <= 1 and abs(y1 - 30) <= 1 and
+              abs(x2 - 105) <= 1 and abs(y2 - 55) <= 1, str(rois))
 
-    # 拖到画面外 → 不产生 ROI
+    # 拖到画面外 → 不产生 ROI（画面上方留白区）
     send(QEvent.MouseButtonPress, 5, 5)
     send(QEvent.MouseButtonRelease, 380, 280)
     check('画面外的拖拽不产生 ROI', len(label.get_rois()) == 1)

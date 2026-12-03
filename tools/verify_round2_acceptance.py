@@ -228,13 +228,16 @@ if slider is not None:
           slider.slider.minimum() == 50 and slider.slider.maximum() == 150,
           f'{slider.slider.minimum()}~{slider.slider.maximum()}')
 
-# ---- 需求 13：尾迹数量默认 10 且可手动输入 -----------------------
+# ---- 需求 13：航迹条数默认 1（第二十四轮）且可手动输入 -----------
 # 「尾迹点数」的默认值第九轮由 10 改为 30：尾迹的可见长度 ≈ 点数 ÷ 检测
 # 频率，1 Hz 检测时 10 个点只有 10 秒航迹，远处慢船的尾迹短到看不见
 # （用户反馈"轨迹显示还是没有体现"）。下拉框仍可手动输入 1 ~ 50。
+# 「航迹条数」（同时显示多少条历史航迹）第二十四轮由 10 改为 1：
+# 启动时默认只显示 1 条，需要更多时可在下拉里选或直接输入数字。
 tc = win.trail_count_combo
 tp = win.trail_point_combo
-check('需求13：航迹条数默认 10', tc.currentText() == '10', tc.currentText())
+check('需求13：航迹条数默认 1（第二十四轮由 10 改为 1）',
+      tc.currentText() == '1', tc.currentText())
 check('需求13：航迹条数可手动输入', tc.isEditable())
 check('需求13：尾迹点数默认 30（第九轮为尾迹可见性修订）',
       tp.currentText() == '30', tp.currentText())
@@ -287,10 +290,11 @@ for owner, btn_name in ((win, 'banner_reset_btn'),
     if btn is None:
         continue
     tip = btn.toolTip() or ''
-    if btn.text() and ('确认' in btn.text() or '复位' in btn.text()) and len(tip) >= 8:
+    # 第二十二轮：文案统一用「处理」（"确认"与"已处理"混用看不清会发生什么）
+    if btn.text() and ('处理' in btn.text() or '复位' in btn.text()) and len(tip) >= 8:
         tip_found = True
         print(f'  · {btn_name} 文案="{btn.text()}" 提示="{tip[:70]}"')
-check('需求9：复位/确认按钮有明确用法说明', tip_found)
+check('需求9：处理（复位/确认）按钮有明确用法说明', tip_found)
 
 # ---- 需求 7：黑暗主题真的生效 -----------------------------------
 from UI.style import apply_theme, THEME_DARK, THEME_LIGHT  # noqa: E402

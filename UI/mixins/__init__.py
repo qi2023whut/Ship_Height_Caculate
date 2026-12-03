@@ -12,6 +12,7 @@ from .features_ops import FeaturesOpsMixin
 from .hardware_ops import HardwareOpsMixin
 from .media_ops import MediaOpsMixin
 from .result_ops import ResultOpsMixin
+from .screen_ops import ScreenOpsMixin
 from .ui_builders import UiBuildersMixin
 from .view_ops import ViewOpsMixin
 
@@ -22,6 +23,7 @@ __all__ = [
     "HardwareOpsMixin",
     "MediaOpsMixin",
     "ResultOpsMixin",
+    "ScreenOpsMixin",
     "UiBuildersMixin",
     "ViewOpsMixin",
 ]

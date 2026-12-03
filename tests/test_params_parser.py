@@ -19,7 +19,6 @@ import numpy as np
 import pytest
 
 from Core.camera.params_parser import (
-    CameraCalibrationChecker,
     CameraParameterValidator,
     backproject_to_3d,
     backproject_to_3d_by_z,

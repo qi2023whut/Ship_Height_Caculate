@@ -24,7 +24,8 @@ from Core.database import DatabaseManager  # type: ignore
 from Core.utils.cv_runtime import configure_cv_runtime  # type: ignore
 
 from .style import (apply_app_font, apply_theme, enable_high_dpi_scaling,
-                    get_main_stylesheet, get_stylesheet, set_ui_scale)
+                    get_main_stylesheet, get_stylesheet, set_ui_scale,
+                    apply_auto_scale_for_screen)
 from .dialogs import DragDropLabel, MMSIDistanceDialog, RoiCanvasLabel
 from .panels import (
     EnhancedDisplayPanel, ErrorCorrectionPanel, MeasurementHistoryPanel,
@@ -33,8 +34,17 @@ from .prefs import AppPreferences
 from .threads import ImageExtractThread, VideoProcessThread
 from .mixins import (
     UiBuildersMixin, AisOpsMixin, HardwareOpsMixin, DatabaseOpsMixin,
-    FeaturesOpsMixin, MediaOpsMixin, ResultOpsMixin, ViewOpsMixin,
+    FeaturesOpsMixin, MediaOpsMixin, ResultOpsMixin, ScreenOpsMixin,
+    ViewOpsMixin,
 )
+
+#: Qt 里"窗口换屏"类事件的编号
+#:
+#: PyQt5 5.15 没有导出 ``QEvent.ScreenChangeInternal`` 这个名字（Qt6 才有），
+#: 所以按 Qt 源码里的编号判断：
+#:   214 = QEvent::WindowChangeInternal
+#:   216 = QEvent::ScreenChangeInternal
+SCREEN_CHANGE_EVENT_TYPES = (214, 216)
 
 __all__ = [
     "ShipHeightMainWindow", "create_main_window",
@@ -52,6 +62,7 @@ class ShipHeightMainWindow(
     FeaturesOpsMixin,
     MediaOpsMixin,
     ResultOpsMixin,
+    ScreenOpsMixin,
     ViewOpsMixin,
     QMainWindow,
 ):
@@ -93,6 +104,13 @@ class ShipHeightMainWindow(
 
         # 视频进度条拖动状态
         self._slider_pressed = False
+        # 拖动**之前**的播放状态（暂停中 / 播放中）——
+        # 释放滑块时按它恢复，避免"用户先暂停、再拖进度条"被强行恢复播放。
+        self._slider_pause_before = False
+        # 拖动**之前**是不是**已经播完**（第二十九轮需求1）——
+        # "播完"不等于"暂停"：播完时线程停在片尾待命（pause 仍是 False）。
+        # 播完后往回拖进度条要**保持暂停**，不能自己播起来。
+        self._slider_ended_before = False
         self._slider_max_set = False
 
         # 视频参数缓存（用于非检测帧时保持显示）
@@ -129,11 +147,22 @@ class ShipHeightMainWindow(
         self._reference_path = None
         self._auto_reference_image = None
         self._current_measure_image = None
+        # 标过角点的参考图原始帧（全屏查看姿态参考图时用，画中画那份是缩过的）
+        self._reference_frame_numpy = None
         # 画中画（参考图）左上角的标题文字
         self._pip_caption = ''
+        # 是否处于"姿态参考图全屏"（主画面=参考图，待测画面=画中画）
+        self._fs_reference_mode = False
 
         # 当前数据源类型（'image' / 'video'）：切换时必须重置跟踪状态
         self._media_mode = None
+
+        # 视频会话是否已经自然播完（第二十六轮新增）
+        #
+        # 视频播完后线程虽然退出了，但用户面对的仍然是"视频场景"，
+        # 此时点「执行综合测量与高度计算」应当提示"视频为逐帧自动测量"，
+        # 而不是拿着"打开视频前那张旧图"去偷偷重跑一次图片检测。
+        self._video_session_ended = False
 
         # ── 状态锁：标记该图片是否已执行过“综合测量” ──
         self._image_measurement_active = False
@@ -157,6 +186,40 @@ class ShipHeightMainWindow(
 
         # 把磁盘上的偏好灌到界面上（检测频率、上次目录等）
         self._apply_preferences_to_ui()
+
+        # ── 屏幕自适应（第二十九轮需求3 → 第三十一轮需求1 重做）────
+        #
+        # 第三十一轮起改用**主流软件的处理方式**：
+        # 不再按屏幕大小整体放大界面（字号、间距固定），
+        # 而是 ① 窗口铺满屏幕可用区域；
+        #    ② 画面区吸收窗口变宽带来的多余空间，操作面板宽度稳定；
+        #    ③ 物理 DPI 交给 Qt 的高 DPI 支持。
+        # 订阅系统的屏幕变化（插拔显示器 / 改分辨率）仍然保留。
+        try:
+            self._apply_screen_scale(rebuild=False)
+        except Exception as exc:
+            print(f"[屏幕] 应用屏幕缩放失败: {exc}")
+        try:
+            app = QApplication.instance()
+            if app is not None:
+                # Qt 5（PyQt5）没有 ``screenChanged`` 这个信号，
+                # 用 Qt 5.10 起就有的 ``primaryScreenChanged``
+                # 以及"插拔显示器"的 ``screenAdded`` / ``screenRemoved``。
+                for sig_name in ('primaryScreenChanged', 'screenAdded',
+                                 'screenRemoved'):
+                    sig = getattr(app, sig_name, None)
+                    if sig is None:
+                        continue
+                    try:
+                        sig.connect(self._on_screen_changed)
+                    except Exception:
+                        pass
+        except Exception as exc:
+            print(f"[屏幕] 订阅屏幕变化失败: {exc}")
+        try:
+            self._fit_window_to_screen()
+        except Exception as exc:
+            print(f"[屏幕] 窗口初始摆位失败: {exc}")
 
         # 扫描 models/ 目录，把可用的检测模型填进下拉框
         try:
@@ -200,6 +263,15 @@ class ShipHeightMainWindow(
                 self._on_seg_roi_expand_changed(spin.value())
         except Exception as exc:
             print(f"[分割] 同步边缘 ROI 扩展参数失败: {exc}")
+
+        # 角点检测范围（检测框上下左右各扩展 N 像素）同样下发一次，
+        # 否则要用到界面默认的扩展像素数得先动一下控件才生效
+        try:
+            spin = getattr(self, 'corner_roi_expand_spin', None)
+            if spin is not None:
+                self._on_corner_roi_expand_changed(spin.value())
+        except Exception as exc:
+            print(f"[姿态] 同步角点检测扩展参数失败: {exc}")
 
     def _apply_preferences_to_ui(self) -> None:
         """
@@ -269,6 +341,41 @@ class ShipHeightMainWindow(
         """获取主样式表（macOS 视觉规范）"""
         return get_main_stylesheet()
 
+    def showEvent(self, event):
+        """窗口显示后：把控制面板的"完整高度"钉死（第二十六轮新增）
+
+        构建期控件还没被 polish，隐藏→显示不会触发布局重算，
+        所以"控制面板全部内容都在"的高度必须在**显示之后**才量得准。
+        量完之后视频百分比进度条就不会被挤到折叠线以下了。
+        """
+        super().showEvent(event)
+        if not getattr(self, '_ctrl_height_reserved', False):
+            self._ctrl_height_reserved = True
+            try:
+                self._reserve_control_panel_height()
+            except Exception as exc:
+                print(f"[布局] 预留控制面板高度失败: {exc}")
+
+    def changeEvent(self, event):
+        """窗口被拖到**另一块屏幕**上 → 重新推导缩放（第二十九轮需求3）
+
+        ``QEvent.ScreenChangeInternal`` 只在"窗口换屏"时触发，
+        与 ``QApplication.screenChanged``（系统屏幕配置变化）互补。
+
+        注意：PyQt5 5.15 **没有导出** ``QEvent.ScreenChangeInternal``
+        这个枚举名（Qt6 才有），所以这里按 Qt 的事件号判断
+        （``ScreenChangeInternal = 216``、``WindowChangeInternal = 214``）。
+        """
+        try:
+            super().changeEvent(event)
+        except Exception:
+            pass
+        try:
+            if int(event.type()) in SCREEN_CHANGE_EVENT_TYPES:
+                self._on_screen_changed()
+        except Exception as exc:
+            print(f"[屏幕] 窗口换屏处理失败: {exc}")
+
 
 # ========== 必须的创建窗口函数 ==========
 def create_main_window(detector):
@@ -288,6 +395,19 @@ def create_main_window(detector):
     # 缩放滑条在「设置 → 外观」里，随用随调即可。
     prefs = AppPreferences.load()
     set_ui_scale(1.0)
+
+    # 第三十一轮（需求1）：**取消了按屏幕大小的"自动缩放"**。
+    # 界面里所有尺寸都是 ``scale_px()`` 算出来的，
+    # 而它现在只反映用户的显式缩放选择（默认 100%）；
+    # 屏幕适配改由"窗口铺满 + 布局自适应"负责。
+    # 这里仍然调用一次（返回恒为 1.0），是为了把这条路径留着，
+    # 以后若要恢复"按屏幕自动缩放"，改一处即可。
+    try:
+        auto = apply_auto_scale_for_screen()
+        print(f"[屏幕] 自动缩放系数 {auto:.2f}（界面不随屏幕大小整体放大）")
+    except Exception as exc:
+        print(f"[屏幕] 计算自动缩放失败: {exc}")
+
     apply_app_font(app)
     apply_theme(app, prefs.theme)
 

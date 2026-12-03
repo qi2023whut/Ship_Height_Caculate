@@ -50,10 +50,11 @@ from Core.measurement.types import ShipDetectionResult  # noqa: E402
 
 
 def make_ship(raw=20.0, corrected=21.0, conf=0.9, track_id=1,
-              err=None, dist=1000.0):
+              err=None, dist=1000.0, raw_pixel=100.0, pixel=102.0):
     return ShipDetectionResult(
         bbox=(0, 0, 100, 100), confidence=conf, height=corrected,
         y_water=100, y_top=0, used_distance=dist, raw_height=raw,
+        raw_pixel_height=raw_pixel, pixel_height=pixel,
         track_id=track_id, track_status='confirmed',
         error_analysis=err if err is not None else {},
     )
@@ -107,7 +108,8 @@ check('没有真值时误差为 None',
 
 s3 = build_sample(make_ship(err={'e1_edge': 0.8, 'e2_attitude': 0.2,
                                   'e_total': 1.0, 'correction_ratio': 4.76,
-                                  'meters_per_pixel': 0.5, 'pixel_height': 400}))
+                                  'meters_per_pixel': 0.5},
+                            raw_pixel=398.0, pixel=400.0))
 check('改正明细被提取', approx(s3.e1_edge, 0.8) and approx(s3.e_total, 1.0)
       and approx(s3.meters_per_pixel, 0.5) and approx(s3.pixel_height, 400),
       f'e1={s3.e1_edge} e_total={s3.e_total}')
@@ -244,10 +246,10 @@ try:
     panel = AccuracyStatsPanel(db_manager=db2)
     check('面板能构建', panel is not None)
     check('面板有 8 张 KPI 卡', len(panel.kpi_cards) == 8, f'{len(panel.kpi_cards)}')
-    check('面板有 5 张图表（含实时高度曲线）',
+    check('面板有 4 张图表（两行两列）',
           all(getattr(panel, k) is not None
-              for k in ('canvas_height', 'canvas_error', 'canvas_hist',
-                        'canvas_track', 'canvas_live')))
+              for k in ('canvas_live', 'canvas_pixel', 'canvas_error',
+                        'canvas_hist')))
 
     # 录入样本 → 面板应能出图
     for i in range(12):
@@ -261,8 +263,9 @@ try:
     # 实时高度曲线：每次测量追加一个点
     check('实时曲线累积了 12 个点', len(panel._live_points) == 12,
           f'{len(panel._live_points)}')
-    check('实时曲线的点带改正前后两个高度',
-          all(len(p) == 3 and float(p[1]) > 0 and float(p[2]) > 0
+    check('实时曲线的点带改正前后两个高度与两个像素值',
+          all(len(p) == 5 and float(p[1]) > 0 and float(p[2]) > 0
+              and float(p[3]) > 0 and float(p[4]) > 0
               for p in panel._live_points),
           str(panel._live_points[:2]))
     check('实时曲线能区分改正前 / 改正后',
@@ -275,7 +278,7 @@ try:
           panel.kpi_cards['samples'].value_label.text())
 
     # 图表应当真的画了东西（检查 canvas 的位图非空白）
-    holder = panel.canvas_height
+    holder = panel.canvas_error
     if getattr(holder, '_canvas', None) is not None:
         import numpy as np
         buf = holder._canvas.buffer_rgba()
@@ -315,9 +318,16 @@ try:
     check('有参考值后相对误差被算出来',
           panel._samples[0].get('rel_error') is not None,
           f"{panel._samples[0].get('rel_error')}")
-    check('界面上显示了参考值',
-          '参考值' in panel.ref_value_label.text()
-          and '前 10' in panel.ref_value_label.text(),
+    # 第二十八轮起提示行改成
+    # 「N个样本｜高度参考：改正后 x m / 改正前 y m，像素参考：改正后 a px / 改正前 b px」
+    check('界面上显示了参考值（新写法）',
+          '个样本｜' in panel.ref_value_label.text()
+          and '高度参考' in panel.ref_value_label.text()
+          and '改正后' in panel.ref_value_label.text()
+          and '改正前' in panel.ref_value_label.text(),
+          panel.ref_value_label.text())
+    check('「前 10 次」口径下提示行写的是 10 个样本',
+          panel.ref_value_label.text().startswith('10个样本｜'),
           panel.ref_value_label.text())
 
     panel.ref_mode_combo.setCurrentIndex(
@@ -330,11 +340,17 @@ try:
               - expect_all) < 1e-6,
           f"{panel._samples[0].get('reference_height')} vs {expect_all}")
 
-    # 录入参考真值 → 误差应被算出来
-    panel.table.item(0, 4).setText('20.000')
-    app.processEvents()
-    rel = panel._samples[0].get('rel_error')
-    check('录入参考真值后相对误差被计算', rel is not None, f'{rel}')
+    # 参考像素值：改正前后的参考像素值要一并给出
+    check('界面上显示了参考像素值（新写法）',
+          '像素参考' in panel.ref_value_label.text()
+          and 'px' in panel.ref_value_label.text(),
+          panel.ref_value_label.text())
+    check('样本里有像素口径的数据',
+          all(s.get('pixel_height') for s in panel._samples),
+          str(panel._samples[0].get('pixel_height')))
+    check('像素相对误差被算出来',
+          panel._samples[0].get('pixel_rel_error') is not None,
+          f"{panel._samples[0].get('pixel_rel_error')}")
 
     # 导出 CSV
     csv_path = os.path.join(tmp_dir2, 'out.csv')

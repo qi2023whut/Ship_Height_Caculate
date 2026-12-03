@@ -185,7 +185,7 @@ def main():
         progress_win.update_status(95, "正在启动主界面...")
         
         # 4. 创建并显示主窗口
-        app_dummy, window = create_main_window(detector)
+        _app, window = create_main_window(detector)
         window.show()
 
         # 5. 关闭进度窗口

@@ -141,18 +141,17 @@ def _req1():
     check('需求1：卡片底色确实是半透明混合（既不是背景色也不是纯黑）',
           25 < px < 250, f'像素值 {px}（背景 255 / 纯卡底 ≈20）')
 
-    # ---- 1.5 移除独立的数值胶囊，高度并入卡片 ----
-    layout = D._height_dimension_layout(
-        np.full((600, 900, 3), 30, np.uint8), 300, 200, 600, 380,
-        200, 380, 2)
-    check('需求1：尺寸线版式里已经没有数值胶囊（无 text/tx/ty）',
-          layout is not None
-          and 'text' not in layout and 'tx' not in layout and 'ty' not in layout,
-          str(sorted(layout.keys())) if layout else 'None')
-    check('需求1：尺寸线绘制函数里没有 capsule 分支',
-          'capsule' not in inspect.getsource(D._draw_height_dimension), '')
-    check('需求1：绘制层不再有胶囊绘制函数',
-          not hasattr(D, '_draw_height_capsule'), '')
+    # ---- 1.5 移除独立的数值胶囊；第二十轮起整个高度尺寸标注也一并移除 ----
+    check('第二十轮：高度尺寸标注相关函数已彻底移除',
+          not hasattr(D, '_draw_height_dimension')
+          and not hasattr(D, '_height_dimension_layout')
+          and not hasattr(D, '_draw_height_capsule'),
+          '')
+    dsrc2 = inspect.getsource(D)
+    check('第二十轮：绘制层不再引用高度尺寸标注',
+          '_draw_height_dimension' not in dsrc2
+          and '_height_dimension_layout' not in dsrc2
+          and 'show_height_dimension' not in dsrc2, '')
 
     # ---- 1.6 移除模型名称等无关信息 ----
     ro_path = os.path.join(ROOT, 'UI', 'mixins', 'result_ops.py')
@@ -206,12 +205,12 @@ def _req2():
     check('需求2：方向未知 → 锚点在左下顶点（默认船尾）',
           abs(c[0] - 100) < 1e-6 and abs(c[1] - 380) < 1e-6, f'{c}')
 
-    # ---- 2.2 尾迹颜色：第九轮起改用独立的鲜艳调色板（与检测框区分）----
+    # ---- 2.2 尾迹颜色：第二十七轮起与检测框**同色** ----
     tid = 7
     cmap = D.assign_track_colors([tid])
     box_color = D._ship_color(cmap[tid])
-    tmap = D.assign_trail_colors([tid])
-    trail_color = D.TRAIL_PALETTE[tmap[tid] % len(D.TRAIL_PALETTE)]
+    tmap = D.assign_track_colors([tid])
+    trail_color = D._ship_color(tmap[tid])
     img = np.full((600, 900, 3), 0, np.uint8)
     D.draw_track_trails(img, {tid: [(100, 300, 400, 480),
                                     (120, 290, 420, 470),
@@ -220,7 +219,7 @@ def _req2():
                         thickness=6, color_map=tmap, wake_offset=0)
     ys, xs = np.nonzero(img.max(axis=2) > 30)
     if len(xs) == 0:
-        check('需求2：尾迹线颜色与该船检测框颜色明确区分', False, '没画出来')
+        check('需求2：尾迹线颜色与该船检测框颜色一致', False, '没画出来')
     else:
         px = img[ys, xs].astype(np.float64)
         bright = px[np.argmax(px.max(axis=1))]
@@ -232,8 +231,8 @@ def _req2():
 
         gap_trail = float(np.abs(_chroma(bright) - _chroma(trail_color)).max())
         gap_box = float(np.abs(_chroma(bright) - _chroma(box_color)).max())
-        check('需求2：尾迹线颜色来自尾迹调色板，与检测框颜色明确区分',
-              gap_trail < 0.08 and gap_box > 0.12,
+        check('需求2：尾迹线颜色与该船检测框颜色一致（同色）',
+              gap_trail < 0.08 and gap_box < 0.08,
               f'尾迹实测 {bright.astype(int).tolist()}，尾迹色 '
               f'{list(trail_color)}（差 {gap_trail:.3f}），框色 '
               f'{list(box_color)}（差 {gap_box:.3f}）')
@@ -415,10 +414,18 @@ def _req3():
         check('需求3：去除模式拖拽产生一个去除范围',
               len(regions) == 1, str(regions))
         if regions:
+            # 第二十轮起画面按控件大小**等比缩放**居中显示：
+            # 控件 400x300、画面 200x100 → 放大 2 倍铺满宽度 (400x200)，
+            # 纵向居中 → 画面矩形 (0, 50, 400, 200)。
+            # 拖拽 (110,110)→(210,160) 换算到图像坐标 = (55,30)→(105,55)。
+            px, py, pw, ph = label._pixmap_geometry()
+            check('需求3：画面按控件等比缩放居中（坐标换算的前提）',
+                  (px, py, pw, ph) == (0, 50, 400, 200),
+                  f'画面矩形 = {(px, py, pw, ph)}')
             x1, y1, x2, y2 = regions[0]
             check('需求3：去除范围的图像坐标换算正确',
-                  abs(x1 - 10) <= 1 and abs(y1 - 10) <= 1 and
-                  abs(x2 - 110) <= 1 and abs(y2 - 60) <= 1, str(regions))
+                  abs(x1 - 55) <= 1 and abs(y1 - 30) <= 1 and
+                  abs(x2 - 105) <= 1 and abs(y2 - 55) <= 1, str(regions))
         check('需求3：erase_regions_changed 信号发出', len(got) == 1, '')
 
         # 与"绘制检测框"互斥

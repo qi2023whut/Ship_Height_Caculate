@@ -354,14 +354,38 @@ class ShipTracker:
                 tr = self._tracks.get(tid)
                 if tr is None:
                     continue
-                tr.height = float(height)
+                # ── 无效高度不覆盖上一次的有效值（第二十六轮修）──────
+                #
+                # 某一帧距离/AIS 短暂丢失时，测高结果会是 0（"算不出来"），
+                # 以前这里直接写进 tr.height，EMA 于是被 0 拉下去，
+                # 时序曲线上出现一个**掉到 0 的单点崩溃**（B 组症状）。
+                #
+                # 现在：非正高度视为"本次没测出来"，
+                # 保留上一次的有效高度，并且**不参与 EMA**。
+                try:
+                    h = float(height)
+                except (TypeError, ValueError):
+                    continue
+                if h > 0:
+                    tr.height = h
+                elif tr.height <= 0:
+                    # 从来没有过有效高度：保持 0（首次就失败）
+                    tr.height = 0.0
+                # 有历史有效高度时，tr.height 保持不变（本次视为漏测）
                 if raw_heights and tid in raw_heights:
-                    tr.raw_height = float(raw_heights[tid])
+                    try:
+                        raw_h = float(raw_heights[tid])
+                    except (TypeError, ValueError):
+                        raw_h = 0.0
+                    if raw_h > 0:
+                        tr.raw_height = raw_h
                 if distances and tid in distances:
                     tr.distance = float(distances[tid])
 
                 # EMA 平滑（本模块唯一的平滑入口）
-                if tr.smoothed_height <= 0:
+                if tr.height <= 0:
+                    pass                      # 本次没测出来 → 不更新平滑值
+                elif tr.smoothed_height <= 0:
                     tr.smoothed_height = tr.height
                 else:
                     a = self.height_ema_alpha

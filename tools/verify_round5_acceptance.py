@@ -134,16 +134,18 @@ def _req1():
     check('需求1：尾迹画在检测框之上，没有被框线盖掉',
           (diff[ys, xs] > 30).all(), f'{int((diff[ys, xs] > 30).sum())}/{len(ys)}')
 
-    # 颜色：第九轮起尾迹用**独立的鲜艳调色板**，不再与检测框同色
+    # 颜色：第二十七轮起尾迹与检测框**同色**（同一份身份配色）
+    #
+    # 第九轮曾要求"尾迹用独立的鲜艳调色板"，第二十七轮用户改为
+    # "轨迹的颜色改为和检测框一致的颜色"，本断言按新口径重写。
     box_color = D._ship_color(color_map.get(7, 7))
-    trail_map = D.assign_trail_colors([7])
-    trail_color = D.TRAIL_PALETTE[trail_map[7] % len(D.TRAIL_PALETTE)]
-    check('需求1：尾迹改用独立的尾迹调色板（与检测框颜色区分）',
-          tuple(trail_color) != tuple(box_color)
-          and not (set(D.TRAIL_PALETTE) & set(D.TRACK_PALETTE)),
+    trail_map = D.assign_track_colors([7])
+    trail_color = D._ship_color(trail_map[7])
+    check('需求1：尾迹与检测框用同一套身份配色（同色）',
+          tuple(trail_color) == tuple(box_color),
           f'框 {box_color} / 尾迹 {trail_color}')
 
-    # 实际渲染出来的尾迹像素带着尾迹调色板的颜色（黑底上取最亮像素）
+    # 实际渲染出来的尾迹像素带着检测框身份色（黑底上取最亮像素）
     black = np.zeros_like(img)
     D.draw_track_trails(black, trails, 1.0, 1.0, max_trails=5, max_points=10,
                         thickness=2, color_map=trail_map, wake_offset=0)
@@ -151,7 +153,7 @@ def _req1():
     ref = np.array(trail_color, dtype=float)
     ratio = peak[2] / max(1.0, ref[2])
     tinted = abs(peak[0] - ref[0] * ratio) < 14 and abs(peak[1] - ref[1] * ratio) < 14
-    check('需求1：渲染出来的尾迹颜色就是尾迹调色板的颜色', tinted,
+    check('需求1：渲染出来的尾迹颜色就是检测框身份色', tinted,
           f'最亮像素 {peak.astype(int).tolist()} / 尾迹色 {trail_color}')
 
     # 尾迹只剩一条粗曲线：不再有残影框、方向箭头、采样圆点
@@ -681,19 +683,27 @@ def _req7():
     check('第七轮：绘制层不再引用分割徽标', '_draw_segmentation_badge' not in dsrc, '')
 
     # ---- 7.3 文字不被框遮挡：几何先画、文字后画、文字底板不透明 ----
+    #
+    # 第二十轮起：**整个高度尺寸标注**（延伸线 + 尺寸线 + 箭头）已按交付要求删除，
+    # 因此这里改为盯"检测框"这一层几何：框先画、信息卡片后画。
+    check('第二十轮：高度尺寸标注已彻底移除',
+          not hasattr(D, '_draw_height_dimension')
+          and not hasattr(D, '_height_dimension_layout'),
+          '')
+
     order = []
-    orig_dim = D._draw_height_dimension
+    orig_box = D.draw_box_with_halo
     orig_label = D._draw_ship_label
 
-    def spy_dim(img_, layout, thickness):
-        order.append(('dim', 'lines'))
-        return orig_dim(img_, layout, thickness)
+    def spy_box(*a, **k):
+        order.append(('box', 'frame'))
+        return orig_box(*a, **k)
 
     def spy_label(*a, **k):
         order.append(('label', 'card'))
         return orig_label(*a, **k)
 
-    D._draw_height_dimension = spy_dim
+    D.draw_box_with_halo = spy_box
     D._draw_ship_label = spy_label
     try:
         canvas = np.full((1080, 1920, 3), 120, np.uint8)
@@ -711,20 +721,19 @@ def _req7():
                 track_id=1, track_status='confirmed'))
         D.draw_results(canvas, ships, {}, {'original_size': (1080, 1920)})
     finally:
-        D._draw_height_dimension = orig_dim
+        D.draw_box_with_halo = orig_box
         D._draw_ship_label = orig_label
 
     kinds = [k for k, _ in order]
-    check('第七轮：先画完所有几何（尺寸线），再画文字（卡片）',
+    check('第七轮：先画完所有几何（检测框），再画文字（卡片）',
           kinds.count('label') == len(ships)
-          and 'dim' in kinds
+          and 'box' in kinds
           and kinds.index('label') > max(
-              i for i, k in enumerate(kinds) if k == 'dim'),
+              i for i, k in enumerate(kinds) if k == 'box'),
           f'绘制顺序 {order}')
-    parts_seq = [p for k, p in order if k == 'dim']
-    # 第八轮起：高度数值并入框外卡片，尺寸线只画几何（不再有数值胶囊）
-    check('第七轮：尺寸线全部先于信息卡片绘制（每条船一次）',
-          parts_seq == ['lines'] * len(ships),
+    parts_seq = [p for k, p in order if k == 'box']
+    check('第七轮：检测框全部先于信息卡片绘制（每条船一次）',
+          parts_seq == ['frame'] * len(ships),
           f'{parts_seq}')
 
     # 卡片底板半透明（第八轮需求："可增加半透明底色"）；

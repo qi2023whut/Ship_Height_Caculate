@@ -302,10 +302,11 @@ def _req5():
           f'{raw_ref:.4f} vs {corrected_ref:.4f}')
 
     # 统计面板：口径说明要同时显示两个参考值
+    # （第二十五轮起提示行改成「N个样本：高度参考（改正后/改正前） | 像素参考（改正后/改正前）」）
     src = open(os.path.join(ROOT, 'UI', 'panels_stats.py'),
                encoding='utf-8').read()
     check('需求5：统计面板同时显示改正后/改正前参考值',
-          '改正后参考值' in src and '改正前参考值' in src)
+          '高度参考' in src and '改正后' in src and '改正前' in src)
     check('需求5：统计面板写回样本时带上两个参考值',
           'raw_reference_height=' in src)
 
@@ -332,17 +333,20 @@ def _req6():
 
     src = open(os.path.join(ROOT, 'UI', 'mixins', 'result_ops.py'),
                encoding='utf-8').read()
-    # 第十九轮起结果卡片改成 6 列（每行三个数值），
+    # 第十九轮起结果卡片改成"一个字段一格"（4 列 × 3 行，每行四个字段），
     # 构造代码搬到了独立的 _ship_card_html 里，
     # 因此这里按**卡片构造函数**取源码，而不是按行号偏移截断。
-    card_src = src.split('def _ship_card_html', 1)[1][:12000]
-    # 值单元格不能再有 white-space: nowrap（它会把文档最小宽度撑大）
-    value_def = card_src.split('value_cell = ', 1)[1].split(')', 1)[0]
-    check('需求6：结果文本不再用 nowrap 强制不换行',
-          'nowrap' not in value_def, value_def.strip()[:120])
-    # 标签列可以保留 nowrap（"检测框""测量高度"这些短标签不换行更好读）
-    check('需求6：标签列仍保留 nowrap（不换行）',
-          'nowrap' in card_src.split('label_cell = ', 1)[1].split(')', 1)[0])
+    card_src = src.split('def _ship_card_html', 1)[1].split('\n    def ', 1)[0]
+    # 第二十四轮起卡片改成「三行、每项「标签：数值」同行」，
+    # 旧的 value_span / label_span 两段式拼装已被 `_item()` 取代。
+    check('需求6：卡片不再有旧的 value_span / label_span 两段式拼装',
+          'value_span' not in card_src and 'label_span' not in card_src, '')
+    # 每一项整体 nowrap —— 保证「标签：数值」不会被拆到两行；
+    # 整行仍然可以换行（面板变窄时换行，而不是横向溢出）。
+    check('需求6：每一项整体 nowrap（标签与数值同行）',
+          'white-space: nowrap' in card_src, '')
+    # 表格 / colspan 都会把中文压成竖排，卡片一律不用
+    # （源码注释里提到这两个词，所以查的是**渲染出来的 HTML**，不是源码文本）
 
     ships = [ShipDetectionResult(bbox=(511, 411, 1178, 586), confidence=0.95,
                                  height=12.34, y_water=586, y_top=411,
@@ -360,18 +364,34 @@ def _req6():
     edit.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
     for width in (620, 460, 340):
-        edit.resize(width, 220)
+        edit.setFixedWidth(width)
         win.update_ships_info(ships)
         app.processEvents()
-        doc_w = edit.document().size().width()
-        view_w = edit.viewport().width()
+        doc = edit.document()
+        doc.setTextWidth(width)          # 强制按容器宽度排版
+        doc_w = doc.size().width()
+        ideal_w = doc.idealWidth()
         check(f'需求6：{width}px 宽下结果文字不需要横向滚动',
-              doc_w <= view_w + 1, f'文档 {doc_w:.0f}px / 视口 {view_w:.0f}px')
+              doc_w <= width + 1 and ideal_w <= width + 1,
+              f'文档 {doc_w:.0f}px / 理想宽 {ideal_w:.0f}px / 容器 {width}px')
 
     text = edit.toPlainText()
-    check('需求6：结果文字里能看到检测框坐标',
-          '511' in text and '1178' in text, text.replace('\n', ' | ')[:120])
-    check('需求6：结果文字里能看到像素高度', '175' in text)
+    rendered = edit.toHtml().lower()
+    check('需求6：渲染出来的结果里没有表格、也没有 colspan',
+          '<table' not in rendered and 'colspan' not in rendered, '')
+    # 第二十一轮起：检测框坐标**不再展示**（需求改为"直接删除该行"）
+    check('需求6：结果文字里不再出现检测框坐标',
+          '检测框 (' not in text and '511' not in text,
+          text.replace('\n', ' | ')[:120])
+    # 第二十二轮：卡片改成"逐行标签：值"的清单式排版，
+    # 「像素高度」不再单列（像素口径改由精度统计页的曲线/参考值给出）
+    check('需求6：结果文字里能看到测高结果（原始高度/测量高度/平滑高度）',
+          '原始高度' in text and '测量高度' in text,
+          text.replace('\n', ' | ')[:120])
+    check('需求6：结果文字按标签逐行展示（不再按语义分组）',
+          '置信度' in text and '水线方法' in text
+          and '测高结果' not in text,
+          text.replace('\n', ' | ')[:120])
 
 
 # ===========================================================================

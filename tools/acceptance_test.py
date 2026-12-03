@@ -981,7 +981,8 @@ def run_ui():
         items = [win.model_combo.itemData(i) for i in range(win.model_combo.count())]
         for name, path in files:
             expect(path in items, f"下拉框缺少模型 {name}")
-        expect(win.model_combo.itemData(0) == "default", "第一项应为「默认模型」")
+        expect(win.model_combo.itemData(0) != "default",
+               "下拉里不应再出现「默认模型」项")
         return ", ".join(n for n, _ in files)
 
     def i9_ocr_missing_prompts_manual():

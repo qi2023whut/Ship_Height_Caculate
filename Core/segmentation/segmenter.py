@@ -130,10 +130,6 @@ class ShipSegmenter:
         return stem + '_sft' if self.enable_sft else stem
 
     @property
-    def hed_model_path(self) -> Optional[str]:
-        return self._hed.model_path
-
-    @property
     def mask_model_path(self) -> Optional[str]:
         return self._mask_rcnn.model_path
 

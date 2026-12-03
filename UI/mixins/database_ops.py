@@ -291,17 +291,12 @@ class DatabaseOpsMixin:
                 self.db_locate_btn.setEnabled(False)
                 self.db_locate_btn.setText("复用定位 (仅限图片)")
 
-            # 选中航迹：只有这一行确实属于某条航迹时才让"统计选中航迹"可用
+            # 选中行后把航迹号报一下（表格里那列「航迹」就在这儿能用上）。
+            # 注：第二十五轮起**没有**「统计选中航迹」按钮了 ——
+            # 「选中航迹」这条统计口径已整条移除。
             track_uid = str(self.current_db_record.get('track_uid') or '').strip()
-            btn = getattr(self, 'db_track_stats_btn', None)
-            if btn is not None:
-                btn.setEnabled(bool(track_uid))
-                btn.setToolTip(
-                    f'把航迹 {track_uid} 送到「精度统计」'
-                    if track_uid else
-                    '这一行没有航迹信息（该记录不是目标跟踪产生的）')
             if track_uid:
-                self.status_label.setText(f'已选中航迹 {track_uid}')
+                self.status_label.setText(f'已选中记录（航迹 {track_uid}）')
 
     # ------------------------------------------------------------------
     def _refresh_db_track_list(self) -> None:
@@ -347,32 +342,9 @@ class DatabaseOpsMixin:
             print(f"[数据库] 刷新航迹下拉框失败: {exc}")
 
     # ------------------------------------------------------------------
-    def _on_database_stats_track(self) -> None:
-        """把选中的航迹送到「精度统计」，按这条航迹单独统计"""
-        record = getattr(self, 'current_db_record', None)
-        track_uid = str((record or {}).get('track_uid') or '').strip()
-        if not track_uid:
-            self.status_label.setText('请先选中一条属于航迹的记录')
-            return
-        panel = getattr(self, 'stats_panel', None)
-        if panel is None:
-            self.status_label.setText('精度统计面板不可用')
-            return
-        try:
-            panel.set_selected_track(track_uid)
-        except Exception as exc:
-            print(f"[数据库] 设置选中航迹失败: {exc}")
-            self.status_label.setText('选中航迹失败')
-            return
-        # 切到「精度统计」标签页，让用户直接看到结果
-        try:
-            for i in range(self.tab_widget.count()):
-                if self.tab_widget.tabText(i) == '精度统计':
-                    self.tab_widget.setCurrentIndex(i)
-                    break
-        except Exception:
-            pass
-        self.status_label.setText(f'已按航迹 {track_uid} 统计')
+    # 注：第二十五轮起删除了 `_on_database_stats_track()` ——
+    # 「统计选中航迹」按钮与「选中航迹」统计范围都已移除，
+    # 这个槽函数留着就只是一个死代码。
 
     def _on_database_delete_selected(self):
         """删除选中的数据"""

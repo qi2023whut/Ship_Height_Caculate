@@ -289,12 +289,11 @@ class SettingsPanel(QWidget):
         root.addWidget(data_group, 1)
 
         # ---- 关于 ----
-        about = QLabel(
-            '智测千帆 —— 基于视觉感知的船舶水上高度测量软件 V1.0\n'
-            '本页面所有设置都会保存到用户数据目录，下次启动自动恢复。')
-        about.setProperty("role", "caption")
-        about.setWordWrap(True)
-        root.addWidget(about)
+        #
+        # 第二十四轮删除：用户要求设置页**不显示**这段提示
+        # （"智测千帆——基于视觉感知的XXXX，本页面所有设置xxxx"）。
+        # 提示信息对操作没有帮助，反而把设置页底部撑出一块空白。
+        # 版权与版本信息仍在窗口标题栏（`UI/main_window.py`）里。
 
     @staticmethod
     def _mk_table(headers: List[str], stretch_col: Optional[int] = None) -> QTableWidget:

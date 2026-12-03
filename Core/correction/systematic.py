@@ -22,17 +22,17 @@
        其中 θ_err 为角度误差（弧度）。
 
 三项默认全为 0（未标定即无系统误差），但计算路径**真实存在**：
-一旦通过 set_calibration 写入标定残差，estimate_height_error 立即返回非零结果。
+构造时写入标定残差，estimate_height_error_parts 立即返回非零结果。
 """
 import math
-from typing import Dict, Optional
+from typing import Dict
 
 
 class SystematicErrorCorrector:
     """
     系统性误差估计器
 
-    缺省值全部为 0，表示"尚未标定"；标定后由 set_calibration 写入残差。
+    缺省值全部为 0，表示"尚未标定"；标定残差在构造时写入。
     """
 
     def __init__(self,
@@ -49,48 +49,6 @@ class SystematicErrorCorrector:
         self.angle_error = float(angle_error)
 
     # ==================================================================
-    def set_calibration(self,
-                        focal_error: Optional[float] = None,
-                        center_error: Optional[float] = None,
-                        angle_error: Optional[float] = None) -> None:
-        """
-        写入标定残差（None 表示保持原值）
-
-        :param focal_error: 焦距相对误差（无量纲）
-        :param center_error: 主点偏移（像素）
-        :param angle_error: 角度误差（度）
-        """
-        if focal_error is not None:
-            self.focal_error = float(focal_error)
-        if center_error is not None:
-            self.center_error = float(center_error)
-        if angle_error is not None:
-            self.angle_error = float(angle_error)
-
-    def reset(self) -> None:
-        """清零全部标定残差（回到"未标定"状态）"""
-        self.focal_error = 0.0
-        self.center_error = 0.0
-        self.angle_error = 0.0
-
-    # ==================================================================
-    def estimate_height_error(self,
-                               height_m: float,
-                               distance_m: float,
-                               focal_px: float) -> float:
-        """
-        由三项系统性误差传播出的测高不确定度（米）
-
-        三项误差相互独立，按平方和开根（RSS）合成。
-
-        :param height_m: 测得高度（米）
-        :param distance_m: 测距距离（米）
-        :param focal_px: 焦距（像素）
-        :return: 合成测高不确定度（米）
-        """
-        parts = self.estimate_height_error_parts(height_m, distance_m, focal_px)
-        return math.sqrt(sum(v * v for v in parts.values()))
-
     def estimate_height_error_parts(self,
                                      height_m: float,
                                      distance_m: float,

@@ -1,0 +1,1519 @@
+[
+ {
+  "frame": 0,
+  "bbox": [
+   510,
+   411,
+   1177,
+   586
+  ],
+  "roi": [
+   500,
+   574,
+   1187,
+   598
+  ],
+  "y_density": 587.4487179487179,
+  "conf_density": 0.826
+ },
+ {
+  "frame": 5,
+  "bbox": [
+   507,
+   412,
+   1176,
+   586
+  ],
+  "roi": [
+   497,
+   574,
+   1186,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.4797297297297,
+  "conf_density": 0.824,
+  "y_fused_video": 587.4797297297297,
+  "mode": "density_collapse",
+  "conf_fused": 0.824
+ },
+ {
+  "frame": 10,
+  "bbox": [
+   507,
+   411,
+   1176,
+   584
+  ],
+  "roi": [
+   497,
+   572,
+   1186,
+   596
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 586.156015037594,
+  "conf_density": 0.787,
+  "y_fused_video": 586.156015037594,
+  "mode": "density_collapse",
+  "conf_fused": 0.787
+ },
+ {
+  "frame": 15,
+  "bbox": [
+   507,
+   411,
+   1172,
+   585
+  ],
+  "roi": [
+   497,
+   573,
+   1182,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 586.8297297297297,
+  "conf_density": 0.792,
+  "y_fused_video": 586.8297297297297,
+  "mode": "density_collapse",
+  "conf_fused": 0.792
+ },
+ {
+  "frame": 20,
+  "bbox": [
+   507,
+   411,
+   1175,
+   585
+  ],
+  "roi": [
+   497,
+   573,
+   1185,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.202380952381,
+  "conf_density": 0.79,
+  "y_fused_video": 589.202380952381,
+  "mode": "density_collapse",
+  "conf_fused": 0.79
+ },
+ {
+  "frame": 25,
+  "bbox": [
+   505,
+   414,
+   1173,
+   586
+  ],
+  "roi": [
+   495,
+   574,
+   1183,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.3653846153846,
+  "conf_density": 0.791,
+  "y_fused_video": 591.3653846153846,
+  "mode": "density_collapse",
+  "conf_fused": 0.791
+ },
+ {
+  "frame": 30,
+  "bbox": [
+   509,
+   414,
+   1177,
+   587
+  ],
+  "roi": [
+   499,
+   575,
+   1187,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.7,
+  "conf_density": 0.746,
+  "y_fused_video": 591.7,
+  "mode": "density_collapse",
+  "conf_fused": 0.746
+ },
+ {
+  "frame": 35,
+  "bbox": [
+   508,
+   413,
+   1176,
+   587
+  ],
+  "roi": [
+   498,
+   575,
+   1186,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.4948453608248,
+  "conf_density": 0.731,
+  "y_fused_video": 591.4948453608248,
+  "mode": "density_collapse",
+  "conf_fused": 0.731
+ },
+ {
+  "frame": 40,
+  "bbox": [
+   509,
+   410,
+   1176,
+   585
+  ],
+  "roi": [
+   499,
+   573,
+   1186,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.0434782608696,
+  "conf_density": 0.794,
+  "y_fused_video": 590.0434782608696,
+  "mode": "density_collapse",
+  "conf_fused": 0.794
+ },
+ {
+  "frame": 45,
+  "bbox": [
+   509,
+   410,
+   1176,
+   585
+  ],
+  "roi": [
+   499,
+   573,
+   1186,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 588.3810679611651,
+  "conf_density": 0.764,
+  "y_fused_video": 588.3810679611651,
+  "mode": "density_collapse",
+  "conf_fused": 0.764
+ },
+ {
+  "frame": 50,
+  "bbox": [
+   515,
+   412,
+   1174,
+   586
+  ],
+  "roi": [
+   505,
+   574,
+   1184,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.482421875,
+  "conf_density": 0.775,
+  "y_fused_video": 587.482421875,
+  "mode": "density_collapse",
+  "conf_fused": 0.775
+ },
+ {
+  "frame": 55,
+  "bbox": [
+   516,
+   412,
+   1173,
+   586
+  ],
+  "roi": [
+   506,
+   574,
+   1183,
+   598
+  ],
+  "y_flow_video": 590.3119724457671,
+  "conf_flow_video": 0.583,
+  "cam_vy_video": -0.983,
+  "y_flow_det": 590.3119724457671,
+  "conf_flow_det": 0.583,
+  "y_density": 587.144,
+  "conf_density": 0.804,
+  "y_fused_video": 588.4753647086233,
+  "mode": "averaged",
+  "conf_fused": 0.894
+ },
+ {
+  "frame": 60,
+  "bbox": [
+   515,
+   409,
+   1171,
+   585
+  ],
+  "roi": [
+   505,
+   573,
+   1181,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 585.9813432835821,
+  "conf_density": 0.759,
+  "y_fused_video": 585.9813432835821,
+  "mode": "density_collapse",
+  "conf_fused": 0.759
+ },
+ {
+  "frame": 65,
+  "bbox": [
+   513,
+   410,
+   1171,
+   583
+  ],
+  "roi": [
+   503,
+   571,
+   1181,
+   595
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 586.2261146496816,
+  "conf_density": 0.822,
+  "y_fused_video": 586.2261146496816,
+  "mode": "density_collapse",
+  "conf_fused": 0.822
+ },
+ {
+  "frame": 70,
+  "bbox": [
+   512,
+   415,
+   1174,
+   585
+  ],
+  "roi": [
+   502,
+   573,
+   1184,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 588.1142857142858,
+  "conf_density": 0.807,
+  "y_fused_video": 588.1142857142858,
+  "mode": "density_collapse",
+  "conf_fused": 0.807
+ },
+ {
+  "frame": 75,
+  "bbox": [
+   513,
+   413,
+   1173,
+   586
+  ],
+  "roi": [
+   503,
+   574,
+   1183,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.48046875,
+  "conf_density": 0.802,
+  "y_fused_video": 589.48046875,
+  "mode": "density_collapse",
+  "conf_fused": 0.802
+ },
+ {
+  "frame": 80,
+  "bbox": [
+   513,
+   415,
+   1172,
+   587
+  ],
+  "roi": [
+   503,
+   575,
+   1182,
+   599
+  ],
+  "y_flow_video": 592.313708823993,
+  "conf_flow_video": 0.756,
+  "cam_vy_video": 2.497,
+  "y_flow_det": 592.313708823993,
+  "conf_flow_det": 0.756,
+  "y_density": 591.1165254237288,
+  "conf_density": 0.793,
+  "y_fused_video": 591.7005796374934,
+  "mode": "averaged",
+  "conf_fused": 0.883
+ },
+ {
+  "frame": 85,
+  "bbox": [
+   512,
+   416,
+   1171,
+   587
+  ],
+  "roi": [
+   502,
+   575,
+   1181,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.984126984127,
+  "conf_density": 0.758,
+  "y_fused_video": 591.984126984127,
+  "mode": "density_collapse",
+  "conf_fused": 0.758
+ },
+ {
+  "frame": 90,
+  "bbox": [
+   511,
+   414,
+   1168,
+   588
+  ],
+  "roi": [
+   501,
+   576,
+   1178,
+   600
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 592.9192307692308,
+  "conf_density": 0.765,
+  "y_fused_video": 592.9192307692308,
+  "mode": "density_collapse",
+  "conf_fused": 0.765
+ },
+ {
+  "frame": 95,
+  "bbox": [
+   515,
+   417,
+   1173,
+   587
+  ],
+  "roi": [
+   505,
+   575,
+   1183,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 592.5901898734177,
+  "conf_density": 0.775,
+  "y_fused_video": 592.5901898734177,
+  "mode": "density_collapse",
+  "conf_fused": 0.775
+ },
+ {
+  "frame": 100,
+  "bbox": [
+   513,
+   417,
+   1170,
+   586
+  ],
+  "roi": [
+   503,
+   574,
+   1180,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.8661616161617,
+  "conf_density": 0.766,
+  "y_fused_video": 591.8661616161617,
+  "mode": "density_collapse",
+  "conf_fused": 0.766
+ },
+ {
+  "frame": 105,
+  "bbox": [
+   514,
+   415,
+   1174,
+   587
+  ],
+  "roi": [
+   504,
+   575,
+   1184,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.695205479452,
+  "conf_density": 0.794,
+  "y_fused_video": 591.695205479452,
+  "mode": "density_collapse",
+  "conf_fused": 0.794
+ },
+ {
+  "frame": 110,
+  "bbox": [
+   516,
+   412,
+   1175,
+   586
+  ],
+  "roi": [
+   506,
+   574,
+   1185,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.3612716763006,
+  "conf_density": 0.833,
+  "y_fused_video": 590.3612716763006,
+  "mode": "density_collapse",
+  "conf_fused": 0.833
+ },
+ {
+  "frame": 115,
+  "bbox": [
+   518,
+   411,
+   1174,
+   586
+  ],
+  "roi": [
+   508,
+   574,
+   1184,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.2523364485982,
+  "conf_density": 0.812,
+  "y_fused_video": 589.2523364485982,
+  "mode": "density_collapse",
+  "conf_fused": 0.812
+ },
+ {
+  "frame": 120,
+  "bbox": [
+   516,
+   410,
+   1176,
+   586
+  ],
+  "roi": [
+   506,
+   574,
+   1186,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.248031496063,
+  "conf_density": 0.843,
+  "y_fused_video": 589.248031496063,
+  "mode": "density_collapse",
+  "conf_fused": 0.843
+ },
+ {
+  "frame": 125,
+  "bbox": [
+   517,
+   410,
+   1174,
+   584
+  ],
+  "roi": [
+   507,
+   572,
+   1184,
+   596
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 588.4577464788732,
+  "conf_density": 0.824,
+  "y_fused_video": 588.4577464788732,
+  "mode": "density_collapse",
+  "conf_fused": 0.824
+ },
+ {
+  "frame": 130,
+  "bbox": [
+   518,
+   410,
+   1174,
+   583
+  ],
+  "roi": [
+   508,
+   571,
+   1184,
+   595
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.4468085106383,
+  "conf_density": 0.807,
+  "y_fused_video": 587.4468085106383,
+  "mode": "density_collapse",
+  "conf_fused": 0.807
+ },
+ {
+  "frame": 135,
+  "bbox": [
+   517,
+   414,
+   1172,
+   584
+  ],
+  "roi": [
+   507,
+   572,
+   1182,
+   596
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.4475308641976,
+  "conf_density": 0.78,
+  "y_fused_video": 587.4475308641976,
+  "mode": "density_collapse",
+  "conf_fused": 0.78
+ },
+ {
+  "frame": 140,
+  "bbox": [
+   516,
+   412,
+   1170,
+   584
+  ],
+  "roi": [
+   506,
+   572,
+   1180,
+   596
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 586.6747967479674,
+  "conf_density": 0.767,
+  "y_fused_video": 586.6747967479674,
+  "mode": "density_collapse",
+  "conf_fused": 0.767
+ },
+ {
+  "frame": 145,
+  "bbox": [
+   517,
+   412,
+   1174,
+   585
+  ],
+  "roi": [
+   507,
+   573,
+   1184,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.0482456140351,
+  "conf_density": 0.795,
+  "y_fused_video": 587.0482456140351,
+  "mode": "density_collapse",
+  "conf_fused": 0.795
+ },
+ {
+  "frame": 150,
+  "bbox": [
+   515,
+   412,
+   1172,
+   585
+  ],
+  "roi": [
+   505,
+   573,
+   1182,
+   597
+  ],
+  "y_flow_video": 595.2091736937871,
+  "conf_flow_video": 0.582,
+  "cam_vy_video": 1.14,
+  "y_flow_det": 595.2091736937871,
+  "conf_flow_det": 0.582,
+  "y_density": 588.7929104477612,
+  "conf_density": 0.78,
+  "y_fused_video": 588.7929104477612,
+  "mode": "density_collapse",
+  "conf_fused": 0.78
+ },
+ {
+  "frame": 155,
+  "bbox": [
+   522,
+   415,
+   1174,
+   586
+  ],
+  "roi": [
+   512,
+   574,
+   1184,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.3473282442748,
+  "conf_density": 0.796,
+  "y_fused_video": 589.3473282442748,
+  "mode": "density_collapse",
+  "conf_fused": 0.796
+ },
+ {
+  "frame": 160,
+  "bbox": [
+   520,
+   413,
+   1171,
+   584
+  ],
+  "roi": [
+   510,
+   572,
+   1181,
+   596
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.8545454545455,
+  "conf_density": 0.765,
+  "y_fused_video": 589.8545454545455,
+  "mode": "density_collapse",
+  "conf_fused": 0.765
+ },
+ {
+  "frame": 165,
+  "bbox": [
+   517,
+   413,
+   1171,
+   585
+  ],
+  "roi": [
+   507,
+   573,
+   1181,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 592.7063492063492,
+  "conf_density": 0.805,
+  "y_fused_video": 592.7063492063492,
+  "mode": "density_collapse",
+  "conf_fused": 0.805
+ },
+ {
+  "frame": 170,
+  "bbox": [
+   515,
+   412,
+   1168,
+   586
+  ],
+  "roi": [
+   505,
+   574,
+   1178,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.0618811881188,
+  "conf_density": 0.831,
+  "y_fused_video": 590.0618811881188,
+  "mode": "density_collapse",
+  "conf_fused": 0.831
+ },
+ {
+  "frame": 175,
+  "bbox": [
+   518,
+   414,
+   1174,
+   586
+  ],
+  "roi": [
+   508,
+   574,
+   1184,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.6544117647059,
+  "conf_density": 0.81,
+  "y_fused_video": 589.6544117647059,
+  "mode": "density_collapse",
+  "conf_fused": 0.81
+ },
+ {
+  "frame": 180,
+  "bbox": [
+   518,
+   411,
+   1173,
+   585
+  ],
+  "roi": [
+   508,
+   573,
+   1183,
+   597
+  ],
+  "y_flow_video": 590.5257635341293,
+  "conf_flow_video": 0.609,
+  "cam_vy_video": -1.224,
+  "y_flow_det": 590.5257635341293,
+  "conf_flow_det": 0.609,
+  "y_density": 588.6428571428571,
+  "conf_density": 0.783,
+  "y_fused_video": 589.4672380612047,
+  "mode": "averaged",
+  "conf_fused": 0.872
+ },
+ {
+  "frame": 185,
+  "bbox": [
+   518,
+   411,
+   1173,
+   585
+  ],
+  "roi": [
+   508,
+   573,
+   1183,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.2569444444445,
+  "conf_density": 0.817,
+  "y_fused_video": 589.2569444444445,
+  "mode": "density_collapse",
+  "conf_fused": 0.817
+ },
+ {
+  "frame": 190,
+  "bbox": [
+   516,
+   409,
+   1171,
+   585
+  ],
+  "roi": [
+   506,
+   573,
+   1181,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.4666666666667,
+  "conf_density": 0.787,
+  "y_fused_video": 587.4666666666667,
+  "mode": "density_collapse",
+  "conf_fused": 0.787
+ },
+ {
+  "frame": 195,
+  "bbox": [
+   522,
+   410,
+   1174,
+   584
+  ],
+  "roi": [
+   512,
+   572,
+   1184,
+   596
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.7357142857143,
+  "conf_density": 0.802,
+  "y_fused_video": 587.7357142857143,
+  "mode": "density_collapse",
+  "conf_fused": 0.802
+ },
+ {
+  "frame": 200,
+  "bbox": [
+   520,
+   409,
+   1169,
+   585
+  ],
+  "roi": [
+   510,
+   573,
+   1179,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.8099173553719,
+  "conf_density": 0.754,
+  "y_fused_video": 587.8099173553719,
+  "mode": "density_collapse",
+  "conf_fused": 0.754
+ },
+ {
+  "frame": 205,
+  "bbox": [
+   520,
+   412,
+   1173,
+   585
+  ],
+  "roi": [
+   510,
+   573,
+   1183,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 589.9887387387388,
+  "conf_density": 0.724,
+  "y_fused_video": 589.9887387387388,
+  "mode": "density_collapse",
+  "conf_fused": 0.724
+ },
+ {
+  "frame": 210,
+  "bbox": [
+   524,
+   410,
+   1167,
+   586
+  ],
+  "roi": [
+   514,
+   574,
+   1177,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.0934579439253,
+  "conf_density": 0.765,
+  "y_fused_video": 590.0934579439253,
+  "mode": "density_collapse",
+  "conf_fused": 0.765
+ },
+ {
+  "frame": 215,
+  "bbox": [
+   519,
+   411,
+   1171,
+   586
+  ],
+  "roi": [
+   509,
+   574,
+   1181,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.4159292035398,
+  "conf_density": 0.77,
+  "y_fused_video": 590.4159292035398,
+  "mode": "density_collapse",
+  "conf_fused": 0.77
+ },
+ {
+  "frame": 220,
+  "bbox": [
+   519,
+   411,
+   1172,
+   587
+  ],
+  "roi": [
+   509,
+   575,
+   1182,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.515625,
+  "conf_density": 0.75,
+  "y_fused_video": 591.515625,
+  "mode": "density_collapse",
+  "conf_fused": 0.75
+ },
+ {
+  "frame": 225,
+  "bbox": [
+   521,
+   412,
+   1171,
+   587
+  ],
+  "roi": [
+   511,
+   575,
+   1181,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.6029411764706,
+  "conf_density": 0.717,
+  "y_fused_video": 591.6029411764706,
+  "mode": "density_collapse",
+  "conf_fused": 0.717
+ },
+ {
+  "frame": 230,
+  "bbox": [
+   525,
+   417,
+   1172,
+   586
+  ],
+  "roi": [
+   515,
+   574,
+   1182,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.438596491228,
+  "conf_density": 0.721,
+  "y_fused_video": 587.438596491228,
+  "mode": "density_collapse",
+  "conf_fused": 0.721
+ },
+ {
+  "frame": 235,
+  "bbox": [
+   525,
+   415,
+   1173,
+   587
+  ],
+  "roi": [
+   515,
+   575,
+   1183,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.6607142857143,
+  "conf_density": 0.71,
+  "y_fused_video": 587.6607142857143,
+  "mode": "density_collapse",
+  "conf_fused": 0.71
+ },
+ {
+  "frame": 240,
+  "bbox": [
+   526,
+   414,
+   1172,
+   587
+  ],
+  "roi": [
+   516,
+   575,
+   1182,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.2142857142857,
+  "conf_density": 0.752,
+  "y_fused_video": 587.2142857142857,
+  "mode": "density_collapse",
+  "conf_fused": 0.752
+ },
+ {
+  "frame": 245,
+  "bbox": [
+   523,
+   410,
+   1171,
+   586
+  ],
+  "roi": [
+   513,
+   574,
+   1181,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 586.8681318681319,
+  "conf_density": 0.722,
+  "y_fused_video": 586.8681318681319,
+  "mode": "density_collapse",
+  "conf_fused": 0.722
+ },
+ {
+  "frame": 250,
+  "bbox": [
+   523,
+   411,
+   1166,
+   586
+  ],
+  "roi": [
+   513,
+   574,
+   1176,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 586.9615384615385,
+  "conf_density": 0.722,
+  "y_fused_video": 586.9615384615385,
+  "mode": "density_collapse",
+  "conf_fused": 0.722
+ },
+ {
+  "frame": 255,
+  "bbox": [
+   529,
+   413,
+   1171,
+   586
+  ],
+  "roi": [
+   519,
+   574,
+   1181,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 586.1081081081081,
+  "conf_density": 0.774,
+  "y_fused_video": 586.1081081081081,
+  "mode": "density_collapse",
+  "conf_fused": 0.774
+ },
+ {
+  "frame": 260,
+  "bbox": [
+   526,
+   411,
+   1169,
+   587
+  ],
+  "roi": [
+   516,
+   575,
+   1179,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 588.0246212121212,
+  "conf_density": 0.756,
+  "y_fused_video": 588.0246212121212,
+  "mode": "density_collapse",
+  "conf_fused": 0.756
+ },
+ {
+  "frame": 265,
+  "bbox": [
+   529,
+   412,
+   1168,
+   585
+  ],
+  "roi": [
+   519,
+   573,
+   1178,
+   597
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.8214285714286,
+  "conf_density": 0.737,
+  "y_fused_video": 587.8214285714286,
+  "mode": "density_collapse",
+  "conf_fused": 0.737
+ },
+ {
+  "frame": 270,
+  "bbox": [
+   529,
+   414,
+   1168,
+   586
+  ],
+  "roi": [
+   519,
+   574,
+   1178,
+   598
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.1550387596899,
+  "conf_density": 0.784,
+  "y_fused_video": 590.1550387596899,
+  "mode": "density_collapse",
+  "conf_fused": 0.784
+ },
+ {
+  "frame": 275,
+  "bbox": [
+   529,
+   410,
+   1168,
+   587
+  ],
+  "roi": [
+   519,
+   575,
+   1178,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 591.046511627907,
+  "conf_density": 0.762,
+  "y_fused_video": 591.046511627907,
+  "mode": "density_collapse",
+  "conf_fused": 0.762
+ },
+ {
+  "frame": 280,
+  "bbox": [
+   527,
+   412,
+   1167,
+   587
+  ],
+  "roi": [
+   517,
+   575,
+   1177,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.3161764705883,
+  "conf_density": 0.772,
+  "y_fused_video": 590.3161764705883,
+  "mode": "density_collapse",
+  "conf_fused": 0.772
+ },
+ {
+  "frame": 285,
+  "bbox": [
+   529,
+   414,
+   1167,
+   587
+  ],
+  "roi": [
+   519,
+   575,
+   1177,
+   599
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 590.0605263157895,
+  "conf_density": 0.756,
+  "y_fused_video": 590.0605263157895,
+  "mode": "density_collapse",
+  "conf_fused": 0.756
+ },
+ {
+  "frame": 290,
+  "bbox": [
+   528,
+   413,
+   1167,
+   587
+  ],
+  "roi": [
+   518,
+   575,
+   1177,
+   599
+  ],
+  "y_flow_video": 598.6828642447992,
+  "conf_flow_video": 0.659,
+  "cam_vy_video": 0.284,
+  "y_flow_det": 598.6828642447992,
+  "conf_flow_det": 0.659,
+  "y_density": 588.443820224719,
+  "conf_density": 0.777,
+  "y_fused_video": 588.443820224719,
+  "mode": "density_collapse",
+  "conf_fused": 0.777
+ },
+ {
+  "frame": 295,
+  "bbox": [
+   530,
+   413,
+   1169,
+   586
+  ],
+  "roi": [
+   520,
+   574,
+   1179,
+   598
+  ],
+  "y_flow_video": 588.4619269757374,
+  "conf_flow_video": 0.728,
+  "cam_vy_video": -1.35,
+  "y_flow_det": 588.4619269757374,
+  "conf_flow_det": 0.728,
+  "y_density": 586.4285714285714,
+  "conf_density": 0.757,
+  "y_fused_video": 587.4248629059355,
+  "mode": "averaged",
+  "conf_fused": 0.845
+ },
+ {
+  "frame": 300,
+  "bbox": [
+   531,
+   414,
+   1168,
+   588
+  ],
+  "roi": [
+   521,
+   576,
+   1178,
+   600
+  ],
+  "y_flow_video": null,
+  "conf_flow_video": null,
+  "cam_vy_video": null,
+  "y_flow_det": null,
+  "conf_flow_det": null,
+  "y_density": 587.0072463768116,
+  "conf_density": 0.758,
+  "y_fused_video": 587.0072463768116,
+  "mode": "density_collapse",
+  "conf_fused": 0.758
+ }
+]

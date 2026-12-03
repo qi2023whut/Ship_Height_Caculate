@@ -341,12 +341,12 @@ def _req3():
         check('需求3：真实视频里的尾迹是高饱和的鲜艳色',
               vivid >= len(sats) * 0.6,
               f'高饱和像素占比 {vivid}/{len(sats)}')
-        # 尾迹主色应落在尾迹调色板附近
+        # 尾迹主色应落在**检测框身份色**附近（第二十七轮：尾迹与框同色）
         hits = 0
-        for c in D.TRAIL_PALETTE:
+        for c in D.TRACK_PALETTE:
             hits += int(np.count_nonzero(
                 (np.abs(cp - np.asarray(c, np.int16)).max(axis=1) <= 60)))
-        check('需求3：真实视频里的尾迹配色属于尾迹调色板',
+        check('需求3：真实视频里的尾迹配色属于检测框身份色',
               hits > n_changed * 0.3, f'命中 {hits}/{n_changed}')
 
     # 尾迹必须落在某个检测框的顶点附近
@@ -359,79 +359,57 @@ def _req3():
             y1 = min(img_trail.shape[0], int(cyp) + 13)
             x0 = max(0, int(cxp) - 12)
             x1 = min(img_trail.shape[1], int(cxp) + 13)
-            near += int(np.count_nonzero(
-                (img_trail[y0:y1, x0:x1].astype(np.int16)
-                 - np.asarray(D.TRAIL_PALETTE[0], np.int16)).max(axis=2)
-                <= 40))
+            patch = img_trail[y0:y1, x0:x1].astype(np.int16)
+            hit_any = 0
+            for c in D.TRACK_PALETTE:
+                hit_any += int(np.count_nonzero(
+                    (np.abs(patch - np.asarray(c, np.int16)).max(axis=2) <= 40)))
+            near += hit_any
         check('需求3：真实视频里尾迹落在检测框顶点附近（船尾角）',
               near > 0, f'顶点附近尾迹像素 {near}')
 
 
 # ===========================================================================
-# 需求 4：轨迹线用鲜艳颜色，与检测框颜色区分
+# 需求 4：轨迹线颜色 —— 第二十七轮起与检测框**一致**
+#
+# 第九轮的要求是"轨迹线用鲜艳的独立配色，与检测框区分"；
+# 第二十七轮用户改成"轨迹的颜色改为和检测框一致的颜色"，
+# 本节按**新口径**重写（旧口径的两条断言已删除，见 docs/验收测试报告.md）。
 # ===========================================================================
-section('需求4：轨迹线改用鲜艳的独立配色')
+section('需求4：轨迹线与检测框同色（第二十七轮新口径）')
 
 
 def _req4():
     from Core.measurement import drawing as D
 
-    # ---- 4.1 独立的尾迹调色板 ----
-    check('需求4：存在独立的尾迹调色板 TRAIL_PALETTE',
-          hasattr(D, 'TRAIL_PALETTE') and len(D.TRAIL_PALETTE) >= 8,
-          f'{len(getattr(D, "TRAIL_PALETTE", ()))} 色')
-    check('需求4：尾迹调色板与检测框调色板 TRACK_PALETTE 完全不重叠',
-          not (set(D.TRAIL_PALETTE) & set(D.TRACK_PALETTE)), '')
+    # ---- 4.1 尾迹与检测框共用同一张调色板 ----
+    check('需求4：尾迹绘制直接用检测框调色板 TRACK_PALETTE',
+          'TRACK_PALETTE[_color_slot(track_id, color_map)' in
+          inspect.getsource(D.draw_track_trails), '')
 
-    # ---- 4.2 鲜艳：整体饱和度明显高于检测框配色 ----
-    sats_trail = [_sat(c) for c in D.TRAIL_PALETTE]
-    sats_box = [_sat(c) for c in D.TRACK_PALETTE]
-    mean_t = sum(sats_trail) / len(sats_trail)
-    mean_b = sum(sats_box) / len(sats_box)
-    check('需求4：尾迹配色整体饱和度显著高于检测框配色（鲜艳）',
-          min(sats_trail) >= 150 and mean_t > mean_b + 50,
-          f'尾迹 S {min(sats_trail)}~{max(sats_trail)}（均值 {mean_t:.0f}），'
-          f'检测框 S {min(sats_box)}~{max(sats_box)}（均值 {mean_b:.0f}）')
-
-    # ---- 4.3 真的有紫 / 黄 ----
-    def _is_purple(c):
-        b, g, r = c
-        return r > 150 and b > 120 and g < r - 50
-
-    def _is_yellow(c):
-        b, g, r = c
-        return r > 180 and g > 150 and b < 120
-
-    check('需求4：尾迹配色里包含紫色',
-          any(_is_purple(c) for c in D.TRAIL_PALETTE), '')
-    check('需求4：尾迹配色里包含黄色',
-          any(_is_yellow(c) for c in D.TRAIL_PALETTE), '')
-
-    # ---- 4.4 分配函数 ----
-    cmap = D.assign_trail_colors([1, 2, 3])
-    check('需求4：assign_trail_colors 为不同航迹分配不同槽位',
+    # ---- 4.2 分配函数：尾迹用的就是 assign_track_colors 的槽位 ----
+    cmap = D.assign_track_colors([1, 2, 3])
+    check('需求4：assign_track_colors 为不同航迹分配不同槽位',
           len(set(cmap.values())) == 3, str(cmap))
-    check('需求4：assign_trail_colors 与 assign_track_colors 是两套独立函数',
-          hasattr(D, 'assign_trail_colors') and hasattr(D, 'assign_track_colors')
-          and D.assign_trail_colors is not D.assign_track_colors, '')
+    check('需求4：旧尾迹配色函数仍在（兼容历史调用）',
+          hasattr(D, 'assign_trail_colors') and hasattr(D, 'TRAIL_PALETTE'), '')
 
-    # ---- 4.5 画出来的尾迹用的是尾迹配色，且与检测框颜色不同 ----
+    # ---- 4.3 画出来的尾迹与该船的检测框**同色** ----
     tid = 7
     box_slot = D.assign_track_colors([tid])[tid]
     box_color = D._ship_color(box_slot)
-    trail_slot = D.assign_trail_colors([tid])[tid]
-    trail_color = D.TRAIL_PALETTE[trail_slot % len(D.TRAIL_PALETTE)]
+    trail_color = box_color
 
     img = np.full((600, 900, 3), 0, np.uint8)
     D.draw_track_trails(img, {tid: [(100, 300, 400, 480),
                                     (120, 290, 420, 470),
                                     (140, 280, 440, 460)]},
                         1.0, 1.0, max_trails=5, max_points=10,
-                        thickness=6, color_map=D.assign_trail_colors([tid]),
+                        thickness=6, color_map=D.assign_track_colors([tid]),
                         wake_offset=0)
     ys, xs = np.nonzero(img.max(axis=2) > 30)
     if len(xs) == 0:
-        check('需求4：尾迹线颜色与检测框颜色明确区分', False, '没画出来')
+        check('需求4：尾迹线颜色与检测框颜色一致', False, '没画出来')
         return
     px = img[ys, xs].astype(np.float64)
     bright = px[np.argmax(px.max(axis=1))]
@@ -443,18 +421,16 @@ def _req4():
 
     gap = float(np.abs(_chroma(bright) - _chroma(trail_color)).max())
     gap_box = float(np.abs(_chroma(bright) - _chroma(box_color)).max())
-    check('需求4：尾迹线颜色来自尾迹调色板（与检测框颜色明确区分）',
-          gap < 0.08 and gap_box > 0.12,
+    check('需求4：尾迹线颜色与该船检测框颜色一致',
+          gap < 0.08 and gap_box < 0.08,
           f'尾迹实测 {bright.astype(int).tolist()}，'
-          f'尾迹色 {list(trail_color)}（差 {gap:.3f}），'
           f'框色 {list(box_color)}（差 {gap_box:.3f}）')
 
-    # ---- 4.6 绘制层确实用尾迹调色板 ----
+    # ---- 4.4 绘制层：尾迹用的是**检测框的**槽位表 ----
     for fn in (D.draw_results, D.draw_roi_results):
         s = inspect.getsource(fn)
-        check(f'需求4：{fn.__name__} 用 assign_trail_colors 给尾迹上色',
-              'assign_trail_colors' in s and 'color_map=trail_color_map' in s,
-              '')
+        check(f'需求4：{fn.__name__} 用检测框槽位表给尾迹上色',
+              'color_map=color_map' in s, '')
 
 
 # ===========================================================================

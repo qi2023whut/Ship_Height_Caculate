@@ -71,11 +71,6 @@ def set_path_overrides(db_path: str = '', logs_dir: str = '',
     return dict(_PATH_OVERRIDES)
 
 
-def get_path_overrides() -> dict:
-    """当前生效的路径覆盖表（副本）"""
-    return dict(_PATH_OVERRIDES)
-
-
 def apply_path_overrides(overrides: dict) -> dict:
     """
     从偏好字典批量应用路径覆盖

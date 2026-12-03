@@ -173,8 +173,13 @@ check('触发高度一并入库',
           for r in rows),
       str([r.get('level_threshold_m') for r in rows]))
 
-found = db.query_over_height_events(mmsi='413123')
-check('MMSI 前缀检索命中', len(found) == 1 and found[0]['mmsi'] == '413123456')
+# 第二十二轮交付：MMSI 检索改为**精确匹配**。
+# 原来的模糊匹配会让"输入一个不相关的船号"也能命中别人的记录
+# （用户反馈：输入不相关的 MMSI，仍然能检索出 413289060 的数据）。
+found = db.query_over_height_events(mmsi='413123456')
+check('MMSI 精确检索命中', len(found) == 1 and found[0]['mmsi'] == '413123456')
+check('MMSI 不完整不再模糊命中（不相关的船号查不到别人的数据）',
+      len(db.query_over_height_events(mmsi='413123')) == 0)
 check('MMSI 精确值也能命中', len(db.query_over_height_events(mmsi='413123456')) == 1)
 check('MMSI 不匹配返回空', len(db.query_over_height_events(mmsi='000')) == 0)
 check('按等级检索', len(db.query_over_height_events(alert_level='三级')) == 1)

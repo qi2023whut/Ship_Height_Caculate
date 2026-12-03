@@ -451,16 +451,6 @@ class CameraInterface(BaseHardwareInterface):
             'timestamp': time.time()
         }
 
-    def get_focal_length(self) -> Optional[float]:
-        """获取焦距（便捷方法）"""
-        data = self.get_data()
-        return data.get('focal_length')
-
-    def get_intrinsics(self) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-        """获取内参和畸变系数"""
-        data = self.get_data()
-        return data.get('K'), data.get('dist_coeffs')
-
 
 class HardwareManager:
     """

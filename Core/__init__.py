@@ -41,7 +41,6 @@ from .camera.params_parser import (
     project_point_to_image,
     backproject_to_3d,
     CameraParameterValidator,
-    CameraCalibrationChecker
 )
 from .correction import (
     HeightErrorCorrector,
@@ -94,7 +93,6 @@ __all__ = [
     'project_point_to_image',
     'backproject_to_3d',
     'CameraParameterValidator',
-    'CameraCalibrationChecker',
 
     # Error Correction
     'HeightErrorCorrector',

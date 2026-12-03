@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-#: 参与"断言项数"统计的计数套件（22 个）
+#: 参与"断言项数"统计的计数套件（34 个）
 COUNTED_SUITES = [
     'acceptance_test.py',
     'acceptance_chain.py',
@@ -42,6 +42,20 @@ COUNTED_SUITES = [
     'verify_round11_acceptance.py',
     'verify_round12_acceptance.py',
     'verify_round13_acceptance.py',
+    'verify_round14_acceptance.py',
+    'verify_round21_acceptance.py',
+    'verify_round22_acceptance.py',
+    'verify_round23_acceptance.py',
+    'verify_round24_acceptance.py',
+    'verify_round25_acceptance.py',
+    'verify_round26_acceptance.py',
+    'verify_round27_acceptance.py',
+    'verify_round28_acceptance.py',
+    'verify_round29_acceptance.py',
+    'verify_round30_acceptance.py',
+    'verify_round31_acceptance.py',
+    'verify_round32_acceptance.py',
+    'verify_round33_acceptance.py',
 ]
 
 #: 静态体检（不计入断言项数，单独统计）

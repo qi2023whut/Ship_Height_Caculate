@@ -384,9 +384,13 @@ def _req4():
     t0 = time.time()
     c2.match_keypoints(ref, img, roi_boxes=[TRUE_CUR_BOX])
     t_second = time.time() - t0
+    # 缓存的**确定性**证据是"第二次匹配用的还是同一批参考图特征点"
+    # （对象同一个、特征键不变）—— 这与计时无关，永远成立。
+    # 计时只作为"没有重算 ORB"的辅助证据，因此留一点余量：
+    # 机器负载高时第一次可能反而更慢，纯粹比较 t_second <= t_first 会误报。
     check('需求4：参考图特征缓存生效（第二次匹配复用同一批特征点）',
           c2._ref_kp is kp_before and c2._ref_feat_key == key_before
-          and t_second <= t_first,
+          and t_second <= t_first * 1.5 + 0.05,
           f'首次 {t_first * 1000:.0f} ms → 二次 {t_second * 1000:.0f} ms，'
           f'参考特征点 {0 if kp_before is None else len(kp_before)} 个（缓存）')
 

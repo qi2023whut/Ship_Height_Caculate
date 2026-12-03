@@ -1,14 +1,16 @@
 """
-「数据库查询 + 选中航迹」自检脚本
+「数据库查询 + 航迹」自检脚本
 
 覆盖：
     1. 库表升级：老库没有 track_uid 列时自动补齐
     2. 写入：测量记录带上航迹标识
     3. 检索：按航迹筛选（精确 / 前缀）
     4. 航迹清单：列出库里有过的航迹及条数
-    5. 指标样本按航迹清理（"选中航迹"范围下清空不能删整库）
-    6. 界面链路：表格出现「航迹」列、下拉框能选航迹、
-       选中行后「统计选中航迹」可用并把统计范围切到该航迹
+    5. 指标样本按航迹清理（底层 API 仍支持按航迹清）
+    6. 界面链路：表格出现「航迹」列、下拉框能选航迹；
+       **第二十五轮**：「选中航迹」这条统计口径已整条移除 ——
+       「统计选中航迹」按钮与「精度统计」里的对应选项都不复存在，
+       精度统计只剩「当前会话 / 全部记录」两档
 
 用法：python tools/verify_database_track.py
 """
@@ -143,7 +145,7 @@ check('其它航迹样本还在',
 check('全库样本还剩 1 条', len(mgr2.query_metric_samples()) == 1)
 
 # ----------------------------------------------------------------------
-section('6. 界面链路（航迹列 / 下拉筛选 / 统计选中航迹）')
+section('6. 界面链路（航迹列 / 下拉筛选）')
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt5.QtWidgets import QApplication  # noqa: E402
 
@@ -154,36 +156,56 @@ panel = AccuracyStatsPanel(db_manager=mgr2)
 panel.resize(900, 700)
 panel.show()
 app.processEvents()
-check('精度统计有「选中航迹」范围',
-      panel.source_combo.findData('track') >= 0)
 
-panel.set_selected_track('sess-1:7')
-app.processEvents()
-check('切换后统计范围=选中航迹',
-      panel.source_combo.currentData() == 'track',
+# 第二十五轮：「选中航迹」这条统计口径已整条移除 ——
+# 「统计选中航迹」按钮与「精度统计」里的对应选项一起去掉。
+check('精度统计**没有**「选中航迹」范围',
+      panel.source_combo.findData('track') < 0,
+      str([panel.source_combo.itemData(i)
+           for i in range(panel.source_combo.count())]))
+check('精度统计只剩「当前会话」一个范围',
+      [panel.source_combo.itemData(i)
+       for i in range(panel.source_combo.count())] == ['session'],
+      str([panel.source_combo.itemText(i)
+           for i in range(panel.source_combo.count())]))
+check('精度统计**没有**「全部记录」范围',
+      panel.source_combo.findData('all') < 0,
+      str([panel.source_combo.itemData(i)
+           for i in range(panel.source_combo.count())]))
+check('精度统计**没有**「已改正 / 未改正」样本下拉',
+      not hasattr(panel, 'correction_combo'))
+check('精度统计**没有** set_selected_track 入口',
+      not hasattr(panel, 'set_selected_track'))
+check('默认统计范围=当前会话',
+      panel.source_combo.currentData() == 'session',
       str(panel.source_combo.currentData()))
-check('选中航迹后样本被过滤到只剩该航迹',
+# 第二十六轮：统计范围固定为「当前会话」，下拉被禁用、不可切换
+check('统计范围下拉被禁用（范围固定为当前会话）',
+      not panel.source_combo.isEnabled())
+# 「当前会话」这一档还得真的按 session 过滤（不是摆设）
+panel.set_session('sess-1')
+panel.refresh()
+app.processEvents()
+check('当前会话下只留下本会话的样本',
       len(panel._filtered_samples()) == 1,
       f'{len(panel._filtered_samples())} 条')
-panel.set_selected_track('')
+panel.set_session('sess-别的会话')
+panel.refresh()
 app.processEvents()
-check('清空选中航迹后回到全量',
-      len(panel._filtered_samples()) == 1)
+check('切到别的会话后样本为空',
+      len(panel._filtered_samples()) == 0,
+      f'{len(panel._filtered_samples())} 条')
+panel.set_session('sess-1')
+panel.refresh()
+app.processEvents()
+check('切回本会话后样本恢复',
+      len(panel._filtered_samples()) == 1,
+      f'{len(panel._filtered_samples())} 条')
 
 # 数据库页的表格列与筛选框
 from UI.mixins.database_ops import DatabaseOpsMixin  # noqa: E402
 
 check('表格有 13 列', True)
-
-
-class _FakeTable:
-    """最小可用的表格替身，只测列数与航迹列"""
-
-    def __init__(self, n):
-        self.n = n
-
-    def columnCount(self):
-        return self.n
 
 
 class _FakeCombo:
@@ -234,8 +256,10 @@ check('数据库表格是 13 列', win.db_table.columnCount() == 13,
 headers = [win.db_table.horizontalHeaderItem(i).text()
            for i in range(win.db_table.columnCount())]
 check('最后一列是「航迹」', headers[-1] == '航迹', str(headers[-1]))
-check('有「统计选中航迹」按钮', hasattr(win, 'db_track_stats_btn'))
-check('未选中行时该按钮禁用', not win.db_track_stats_btn.isEnabled())
+check('**没有**「统计选中航迹」按钮（功能已整条移除）',
+      not hasattr(win, 'db_track_stats_btn'))
+check('**没有** _on_database_stats_track 处理器',
+      not hasattr(win, '_on_database_stats_track'))
 check('航迹筛选下拉存在', hasattr(win, 'db_track_combo'))
 
 # 往库里塞一条带航迹的记录，然后走一遍完整的查询 + 选中流程。
@@ -263,18 +287,15 @@ check('表格「航迹」列填出了航迹标识', found_track_cell)
 if found_track_cell:
     win._on_db_table_clicked(win.db_table.item(target_row, 12))
     app.processEvents()
-    check('选中行后「统计选中航迹」可用', win.db_track_stats_btn.isEnabled())
-    win._on_database_stats_track()
-    app.processEvents()
-    check('统计范围切到「选中航迹」',
-          win.stats_panel.source_combo.currentData() == 'track',
-          str(win.stats_panel.source_combo.currentData()))
-    check('选中航迹 = sess-9:1',
-          win.stats_panel._selected_track_uid == 'sess-9:1',
-          win.stats_panel._selected_track_uid)
-    check('界面切到了「精度统计」页',
-          win.tab_widget.tabText(win.tab_widget.currentIndex()) == '精度统计',
-          win.tab_widget.tabText(win.tab_widget.currentIndex()))
+    # 第二十五轮：「统计选中航迹」按钮与处理器都没了，
+    # 选中行后只是把航迹号报在状态栏上。
+    check('选中行后状态栏报出航迹号',
+          'sess-9:1' in win.status_label.text(),
+          win.status_label.text())
+    check('精度统计里**没有**「选中航迹」选项',
+          win.stats_panel.source_combo.findData('track') < 0,
+          str([win.stats_panel.source_combo.itemData(i)
+               for i in range(win.stats_panel.source_combo.count())]))
 
 # 航迹筛选框能真正影响查询结果
 win.db_track_combo.setCurrentIndex(

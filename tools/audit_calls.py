@@ -133,11 +133,6 @@ def collect_imports(tree: ast.AST) -> Dict[str, str]:
     return out
 
 
-def class_of(node: ast.AST) -> Optional[str]:
-    """返回该 AST 节点所属的类名（在类体里则返回类名，否则 None）"""
-    return getattr(node, '_owner_class', None)
-
-
 # ----------------------------------------------------------------------
 def main() -> int:
     files: List[str] = []

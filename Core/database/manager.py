@@ -16,7 +16,7 @@ import os
 import sqlite3
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..utils.app_paths import (
     DEFAULT_DB_FILENAME, get_data_dir, get_database_path,
@@ -221,6 +221,13 @@ class DatabaseManager:
                     correction_ratio  REAL,
                     meters_per_pixel  REAL,
                     pixel_height      REAL,
+                    raw_pixel_height  REAL,
+                    pixel_reference_height REAL,
+                    raw_pixel_reference_height REAL,
+                    pixel_abs_error   REAL,
+                    pixel_rel_error   REAL,
+                    raw_pixel_abs_error REAL,
+                    raw_pixel_rel_error REAL,
                     error_correction  INTEGER NOT NULL DEFAULT 0,
                     image_path        TEXT,
                     video_path        TEXT,
@@ -402,6 +409,27 @@ class DatabaseManager:
             cursor.execute("UPDATE metric_samples SET detected_at = timestamp "
                            "WHERE detected_at = '' AND timestamp <> ''")
             changes.append("metric_samples.detected_at")
+
+        # 3.9 metric_samples：补像素口径的列（第二十二轮）
+        #
+        # 像素口径与米制口径**分开记**：改正前 = 检测框像素高度，
+        # 改正后 = 精化后上下边缘之差的像素高度，另各带一套参考值与误差。
+        cursor.execute("PRAGMA table_info(metric_samples)")
+        metric_columns = [info[1] for info in cursor.fetchall()]
+        if metric_columns:
+            for col, col_type in (
+                ('raw_pixel_height', 'REAL'),
+                ('pixel_reference_height', 'REAL'),
+                ('raw_pixel_reference_height', 'REAL'),
+                ('pixel_abs_error', 'REAL'),
+                ('pixel_rel_error', 'REAL'),
+                ('raw_pixel_abs_error', 'REAL'),
+                ('raw_pixel_rel_error', 'REAL'),
+            ):
+                if col not in metric_columns:
+                    cursor.execute(f"ALTER TABLE metric_samples "
+                                   f"ADD COLUMN {col} {col_type}")
+                    changes.append(f"metric_samples.{col}")
 
         if changes:
             print(f"数据库升级：{'、'.join(changes)}")
@@ -1222,16 +1250,6 @@ class DatabaseManager:
             conn.commit()
             return deleted + cursor.rowcount
 
-    def end_session_tracks(self, session_id: str, status: str = 'ended') -> int:
-        """把某次会话的所有航迹标记为结束"""
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("UPDATE tracks SET status = ? WHERE session_id = ?",
-                           (status, session_id))
-            count = cursor.rowcount
-            conn.commit()
-            return count
-
     # ==================================================================
     # 测量精度指标样本：供 UI「精度统计」功能使用
     # ==================================================================
@@ -1250,6 +1268,10 @@ class DatabaseManager:
         'jitter', 'raw_jitter',
         'e1_edge', 'e2_attitude', 'e_total',
         'correction_ratio', 'meters_per_pixel', 'pixel_height',
+        'raw_pixel_height', 'pixel_reference_height',
+        'raw_pixel_reference_height',
+        'pixel_abs_error', 'pixel_rel_error',
+        'raw_pixel_abs_error', 'raw_pixel_rel_error',
         'error_correction',
         'image_path', 'video_path', 'notes',
     )
@@ -1272,9 +1294,9 @@ class DatabaseManager:
     # 单次批量 INSERT 的最大行数
     #
     # sqlite3 的 SQL 变量数量上限是 999（SQLITE_MAX_VARIABLE_NUMBER），
-    # 而 metric_samples 有 30 个可写列，999 // 30 = 33；这里取更保守的 30，
-    # 保证 30 * 30 = 900 个变量，留足余量。
-    _METRIC_BATCH_SIZE = 30
+    # 而 metric_samples 现在有 37 个可写列，999 // 37 = 27；这里取更保守的 20，
+    # 保证 20 * 37 = 740 个变量，留足余量。
+    _METRIC_BATCH_SIZE = 20
 
     @classmethod
     def _metric_row(cls, sample: Dict[str, Any]) -> List[Any]:
@@ -1578,17 +1600,107 @@ class DatabaseManager:
             # detected_at = 写入记录的那一刻（不是船舶画面上的时间）
             if not row.get('detected_at'):
                 row['detected_at'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            values = [row.get(c) for c in cols]
+            # **只写有值的列**。
+            #
+            # 表里每一列都是 "NOT NULL DEFAULT ..."，DEFAULT 只在
+            # **不写这一列**时生效；显式写 NULL 会直接违反 NOT NULL 约束
+            # （"NOT NULL constraint failed: over_height_events.acknowledged"），
+            # 整条记录写不进去 —— 而且只在控制台 print 一行，界面上看着
+            # "记录出来了"，其实库里根本没有这一条。
+            #
+            # 第三十三轮实测：调用方少给一个键（哪怕只是忘了 acknowledged），
+            # 整条超高事件就会**静默丢失**，只能留在内存里（没有主键），
+            # 于是"处理选中"会走到按时间回退匹配的岔路上，处理到**别的记录**上。
+            present = [c for c in cols if row.get(c) is not None]
+            values = [row.get(c) for c in present]
             with self._get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"INSERT INTO over_height_events ({', '.join(cols)}) "
-                    f"VALUES ({', '.join(['?'] * len(cols))})", values)
+                    f"INSERT INTO over_height_events ({', '.join(present)}) "
+                    f"VALUES ({', '.join(['?'] * len(present))})", values)
                 conn.commit()
                 return int(cursor.lastrowid or 0)
         except Exception as exc:
             print(f"[超高事件] 写入失败（已跳过）: {exc}")
             return 0
+
+    def find_over_height_event_id(self,
+                                  session_id: str = '',
+                                  event_time: str = '',
+                                  mmsi: str = '',
+                                  height_m: Optional[float] = None,
+                                  frame_index: Optional[int] = None,
+                                  ) -> int:
+        """
+        按**完整事件键**找一条超高事件的主键
+
+        为什么不能只按 ``event_time`` 找：
+        ``event_time`` 只到**秒**，而视频链路是 1 Hz 检测 —— 同一秒里
+        完全可能出现两条事件（同一艘船、同一高度、不同的帧号）。
+        只按时间匹配会把**另一条记录**当成目标处理掉
+        （第三十三轮用户反馈"处理选中总有几条没处理"的直接成因）。
+
+        :param session_id: 会话号；留空表示不参与匹配
+        :param event_time: 事件时刻；留空表示不参与匹配
+        :param mmsi: 船号；留空表示不参与匹配
+        :param height_m: 实测高度（米）；None 表示不参与匹配
+        :param frame_index: 帧号；None 表示不参与匹配
+        :return: 命中的主键；没有命中返回 0
+        """
+        ids = self.find_over_height_event_ids(
+            session_id=session_id, event_time=event_time, mmsi=mmsi,
+            height_m=height_m, frame_index=frame_index, limit=1)
+        return ids[0] if ids else 0
+
+    def find_over_height_event_ids(self,
+                                  session_id: str = '',
+                                  event_time: str = '',
+                                  mmsi: str = '',
+                                  height_m: Optional[float] = None,
+                                  frame_index: Optional[int] = None,
+                                  limit: int = 2,
+                                  ) -> List[int]:
+        """
+        按事件键列出**所有**候选主键（``find_over_height_event_id`` 的多值版）
+
+        传给 ``find_over_height_event_id`` 时是"取最新的一条"；
+        界面侧则用它做**近似冲突诊断** —— 当某一行没有主键（没入库）时，
+        看看库里同船同刻究竟还有几条记录，好如实告诉用户
+        "这条没进库，同船同刻库里有 N 条"，而不是含糊地说"处理失败"。
+
+        :param limit: 最多返回几条候选
+        :return: 主键列表（按 id 倒序）
+        """
+        query = "SELECT id FROM over_height_events WHERE 1=1"
+        params: List[Any] = []
+        if session_id:
+            query += " AND session_id = ?"
+            params.append(str(session_id))
+        if event_time:
+            query += " AND event_time = ?"
+            params.append(str(event_time))
+        if mmsi:
+            query += " AND mmsi = ?"
+            params.append(str(mmsi))
+        if height_m is not None:
+            query += " AND ABS(height_m - ?) < 0.005"
+            params.append(float(height_m))
+        if frame_index is not None:
+            query += " AND frame_index = ?"
+            params.append(int(frame_index))
+        if not params:
+            return []
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
+            return [int(r[0] or 0) for r in rows if r and r[0]]
+        except Exception as exc:
+            print(f"[超高事件] 按事件键查找失败: {exc}")
+            return []
 
     def query_over_height_events(self,
                                  mmsi: Optional[str] = None,
@@ -1601,7 +1713,7 @@ class DatabaseManager:
         """
         查询超高预警事件（默认按时间倒序，最新的在前）
 
-        :param mmsi: 只查某个 MMSI（支持前缀匹配）；None 表示不过滤
+        :param mmsi: 只查某个 MMSI（**精确匹配**）；None 表示不过滤
         :param alert_level: 只查某个等级；None 表示不过滤
         :param session_id: 只查某个会话；None 表示不过滤
         :param source_type: 只查某个来源（image / video）；None 表示不过滤
@@ -1614,8 +1726,8 @@ class DatabaseManager:
         params: List[Any] = []
 
         if mmsi is not None and str(mmsi).strip():
-            query += " AND mmsi LIKE ?"
-            params.append(f"{str(mmsi).strip()}%")
+            query += " AND mmsi = ?"
+            params.append(str(mmsi).strip())
         if alert_level is not None and str(alert_level).strip():
             query += " AND alert_level = ?"
             params.append(str(alert_level).strip())
@@ -1658,8 +1770,8 @@ class DatabaseManager:
         query = "SELECT COUNT(*) FROM over_height_events WHERE 1=1"
         params: List[Any] = []
         if mmsi is not None and str(mmsi).strip():
-            query += " AND mmsi LIKE ?"
-            params.append(f"{str(mmsi).strip()}%")
+            query += " AND mmsi = ?"
+            params.append(str(mmsi).strip())
         if alert_level is not None and str(alert_level).strip():
             query += " AND alert_level = ?"
             params.append(str(alert_level).strip())
@@ -1695,7 +1807,7 @@ class DatabaseManager:
 
         :param event_id: 指定事件 id；None 表示按下面的筛选条件**批量**复位
         :param ack_time: 复位时刻；留空则取当前时间
-        :param mmsi: 批量复位时的 MMSI 筛选（前缀匹配）
+        :param mmsi: 批量复位时的 MMSI 筛选（精确匹配）
         :param alert_level: 批量复位时的等级筛选
         :param session_id: 批量复位时的会话筛选
         :param source_type: 批量复位时的来源筛选（image / video）
@@ -1722,8 +1834,8 @@ class DatabaseManager:
                     if only_unacknowledged:
                         query += " AND acknowledged = 0"
                     if mmsi is not None and str(mmsi).strip():
-                        query += " AND mmsi LIKE ?"
-                        params.append(f"{str(mmsi).strip()}%")
+                        query += " AND mmsi = ?"
+                        params.append(str(mmsi).strip())
                     if alert_level is not None and str(alert_level).strip():
                         query += " AND alert_level = ?"
                         params.append(str(alert_level).strip())
@@ -1750,24 +1862,40 @@ class DatabaseManager:
                                  alert_level: Optional[str] = None,
                                  session_id: Optional[str] = None,
                                  source_type: Optional[str] = None,
-                                 since: Optional[str] = None) -> int:
+                                 since: Optional[str] = None,
+                                 event_ids: Optional[Sequence[int]] = None
+                                 ) -> int:
         """
         删除超高事件记录
 
         :param acknowledged_only: True 表示只删已复位的；False 表示全删
         :param mmsi / alert_level / session_id / since: 删除时的筛选条件
+        :param event_ids: 指定要删除的记录主键。给了就**只删这几条**，
+            忽略其它筛选条件（用于"删除选中"这一条一条的操作）。
         :return: 删除的条数
         """
         try:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
+                # 按主键精确删除：界面上的「删除选中」走这条路
+                if event_ids is not None:
+                    ids = [int(i) for i in event_ids if int(i) > 0]
+                    if not ids:
+                        return 0
+                    placeholders = ','.join('?' * len(ids))
+                    cursor.execute(
+                        "DELETE FROM over_height_events "
+                        f"WHERE id IN ({placeholders})", ids)
+                    deleted = cursor.rowcount
+                    conn.commit()
+                    return int(deleted)
                 query = "DELETE FROM over_height_events WHERE 1=1"
                 params: List[Any] = []
                 if acknowledged_only:
                     query += " AND acknowledged = 1"
                 if mmsi is not None and str(mmsi).strip():
-                    query += " AND mmsi LIKE ?"
-                    params.append(f"{str(mmsi).strip()}%")
+                    query += " AND mmsi = ?"
+                    params.append(str(mmsi).strip())
                 if alert_level is not None and str(alert_level).strip():
                     query += " AND alert_level = ?"
                     params.append(str(alert_level).strip())

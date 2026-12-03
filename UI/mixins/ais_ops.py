@@ -127,8 +127,10 @@ class AisOpsMixin:
         if hasattr(self, 'camera_params') and 'AIS距离' in self.camera_params:
             self.camera_params['AIS距离'].setText(self._format_distance(distance_m))
 
+        # 结果提示**一行**显示（交付要求"显示信息不要分行"）：
+        # 原来这里用 \n 把"距离"和"计算方式"拆成两行，卡片因此高出一截。
         self.ais_result_label.setText(
-            f"✅ 距离: {distance_m:.1f} m\n{msg}"
+            f"✅ 距离: {distance_m:.1f} m · {msg}"
         )
         set_role(self.ais_result_label, "success")
 
@@ -241,11 +243,6 @@ class AisOpsMixin:
                         self.ais_result_label.setText(status_msg)
                         set_role(self.ais_result_label, "success")
 
-                    # ── 核心逻辑：通知用户距离已更新 ──
-                    if getattr(self, '_ais_tracking_active', False):
-                        if self.current_image_path:
-                            # self._detect_with_distance(self.current_image_path, distance_m) # 移除自动触发，改为手动
-                            self.status_label.setText(f"✅ [AIS数据就绪] 点击下方「执行综合测量」即可获取高度结论")
                 else:
                     # ── 错误反馈：明确告知用户为何无法同步 (针对 16:14 等缺失数据的情况) ──
                     self.distance_m = 0
@@ -277,6 +274,15 @@ class AisOpsMixin:
                     "ℹ️ 视频为逐帧自动测量，无需点击本按钮；"
                     "本按钮用于图片检测：先选图 → 填好距离 → 点此按钮出高度。")
                 return
+
+        # 视频已经**播完**（线程退出）同样算视频场景：
+        # 此时 current_image_path 还是"打开视频前那张旧图"的路径，
+        # 继续往下走会对旧图偷偷重跑一次图片检测。
+        if bool(getattr(self, '_video_session_ended', False)):
+            self.status_label.setText(
+                "ℹ️ 视频为逐帧自动测量，无需点击本按钮；"
+                "本按钮用于图片检测：先选图 → 填好距离 → 点此按钮出高度。")
+            return
 
         if not self.current_image_path:
             self.status_label.setText("⚠ 请先在「图片模式」下选择图片，再点击本按钮")

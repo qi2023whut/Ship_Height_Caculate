@@ -16,7 +16,7 @@ import datetime
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from .config import (BridgeAlertConfig, level_color_bgr, level_rank)
+from .config import (BridgeAlertConfig, level_rank)
 
 
 @dataclass
@@ -54,11 +54,6 @@ class OverHeightEvent:
     frame_index: int = 0
     distance_m: float = 0.0
     confidence: float = 0.0
-
-    @property
-    def color_bgr(self) -> tuple:
-        """该等级对应的 BGR 色（画图用）"""
-        return level_color_bgr(self.alert_level)
 
     def message(self) -> str:
         """一句话描述（界面横幅 / 通知正文）"""

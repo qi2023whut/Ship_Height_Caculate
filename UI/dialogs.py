@@ -238,7 +238,20 @@ class PiPDisplayLabel(DragDropLabel):
     画中画里显示的是参考图 + 上面检出的角点（匹配点）。
 
     画中画本身只是一个 QPixmap，由主窗口在每次检测后刷新。
+
+    画中画可以被点击（:attr:`pip_clicked`）—— 主窗口据此弹出
+    "全屏查看姿态参考图"的选项。
+
+    第二十二轮交付：画中画改成**浮于画面之上的可拖动小窗** ——
+    按住左键可以把它拖到任意位置（左右、上下两个方向都能拖），
+    拖动结束不触发点击（单击才触发 :attr:`pip_clicked`）。
     """
+
+    #: 画中画被点击时发出
+    pip_clicked = pyqtSignal()
+
+    #: 画中画被拖动时发出（携带新的左上角坐标）
+    pip_moved = pyqtSignal(int, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -246,6 +259,12 @@ class PiPDisplayLabel(DragDropLabel):
         self._pip_caption = ""
         #: 画中画宽度占控件宽度的比例
         self._pip_ratio = 0.32
+        #: 画中画相对"默认右下角位置"的偏移（可拖动）
+        self._pip_offset = (0, 0)
+        #: 拖动过程的状态
+        self._pip_dragging = False
+        self._pip_press_pos = None
+        self._pip_press_offset = (0, 0)
 
     # -- 外部接口 --------------------------------------------------
     def set_pip_pixmap(self, pixmap, caption: str = "") -> None:
@@ -257,10 +276,94 @@ class PiPDisplayLabel(DragDropLabel):
     def clear_pip(self) -> None:
         self._pip_pixmap = None
         self._pip_caption = ""
+        self._pip_offset = (0, 0)
         self.update()
 
     def has_pip(self) -> bool:
         return self._pip_pixmap is not None and not self._pip_pixmap.isNull()
+
+    def pip_pixmap(self):
+        """当前画中画的图像（没有则为 None）"""
+        return self._pip_pixmap
+
+    def pip_caption(self) -> str:
+        """当前画中画标题文字"""
+        return self._pip_caption
+
+    def pip_offset(self):
+        """画中画相对默认位置的偏移 ``(dx, dy)``"""
+        return tuple(self._pip_offset)
+
+    def reset_pip_position(self) -> None:
+        """把画中画放回默认位置（右下角）"""
+        self._pip_offset = (0, 0)
+        self.update()
+
+    # -- 鼠标事件 --------------------------------------------------
+    def mousePressEvent(self, event):
+        """画中画：单击 → pip_clicked；按住 → 开始拖动"""
+        try:
+            if event.button() == Qt.LeftButton:
+                rect = self._pip_rect()
+                if rect is not None and rect.contains(event.pos()):
+                    self._pip_dragging = True
+                    self._pip_press_pos = (event.x(), event.y())
+                    self._pip_press_offset = tuple(self._pip_offset)
+                    self.setCursor(Qt.ClosedHandCursor)
+                    event.accept()
+                    return
+        except Exception:
+            pass
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        """拖动画中画（左右、上下都能拖）"""
+        if not self._pip_dragging or self._pip_press_pos is None:
+            super().mouseMoveEvent(event)
+            return
+        try:
+            dx = event.x() - self._pip_press_pos[0]
+            dy = event.y() - self._pip_press_pos[1]
+            self._set_pip_offset(self._pip_press_offset[0] + dx,
+                                 self._pip_press_offset[1] + dy)
+        except Exception:
+            pass
+
+    def mouseReleaseEvent(self, event):
+        """松开：位移很小算单击，否则算拖动"""
+        if not self._pip_dragging:
+            super().mouseReleaseEvent(event)
+            return
+        self._pip_dragging = False
+        self._pip_press_pos = None
+        self.setCursor(Qt.ArrowCursor)
+        try:
+            moved = abs(self._pip_offset[0] - self._pip_press_offset[0]) + \
+                abs(self._pip_offset[1] - self._pip_press_offset[1])
+            if moved < 5:
+                # 单击（没拖动）→ 交给上层做"全屏/互换"之类的操作
+                self.pip_clicked.emit()
+        except Exception:
+            pass
+
+    def _set_pip_offset(self, dx: int, dy: int) -> None:
+        """设置画中画偏移（自动夹在底图范围内，不会被拖出画面）"""
+        rect = self._pip_rect()
+        host = self._content_rect()
+        if rect is None or host is None:
+            self._pip_offset = (int(dx), int(dy))
+            self.update()
+            return
+        # 默认位置（右下角）+ 偏移 = 期望位置，再夹回底图内
+        base_x = rect.x() - self._pip_offset[0]
+        base_y = rect.y() - self._pip_offset[1]
+        x = base_x + int(dx)
+        y = base_y + int(dy)
+        x = max(host.x(), min(host.x() + host.width() - rect.width(), x))
+        y = max(host.y(), min(host.y() + host.height() - rect.height(), y))
+        self._pip_offset = (x - base_x, y - base_y)
+        self.update()
+        self.pip_moved.emit(x, y)
 
     # -- 绘制 ------------------------------------------------------
     def paintEvent(self, event):
@@ -276,7 +379,7 @@ class PiPDisplayLabel(DragDropLabel):
         return QRect(0, 0, self.width(), self.height())
 
     def _pip_rect(self):
-        """画中画在控件里的矩形（贴着底图右下角）；放不下时返回 None"""
+        """画中画在控件里的矩形（默认贴底图右下角，可拖动偏移）"""
         pm = self._pip_pixmap
         if pm is None or pm.isNull():
             return None
@@ -294,6 +397,11 @@ class PiPDisplayLabel(DragDropLabel):
         margin = 8
         x = host.x() + host.width() - target_w - margin
         y = host.y() + host.height() - target_h - margin
+        # 拖动偏移（夹在底图内）
+        x += int(self._pip_offset[0])
+        y += int(self._pip_offset[1])
+        x = max(host.x(), min(host.x() + host.width() - target_w, x))
+        y = max(host.y(), min(host.y() + host.height() - target_h, y))
         if x < host.x() or y < host.y():
             return None
         return QRect(x, y, target_w, target_h)

@@ -1,0 +1,1094 @@
+[OCR] RapidOCR(ONNX) 初始化成功（项目内 ONNX），识别阈值 0.3
+[OCR] 引擎预热完成
+[OCR识别失败] 原始识别文本内容:
+WARMUP TEST
+WARMUP TEST
+[OCR DEBUG] 核心参数=0 提取=0项 | ROI预处理=24ms ROI识别=[top_left=1521ms,top_right=1219ms,center_bottom=1270ms] 兜底=1699ms 总计=3286ms
+OCR 深度热身完成！
+[诊断] 读取到 30 帧（fps=30.0）
+================ 正在通过 OCR 自动抽取参数 ================
+[OCR DEBUG] 核心参数=4 提取=8项 | ROI预处理=38ms ROI识别=[top_left=2606ms,top_right=2569ms,center_bottom=869ms] 兜底=0ms 总计=2652ms
+OCR抽取成功: ['f_mm', 'pan_deg', 'tilt_deg', 'fov_deg', 'zoom_ratio', 'zoom_current', 'zoom_max', 'timestamp']
+[诊断] OCR 参数: {"laser_distance": null, "f_mm": 30.0, "pan_deg": 49.12, "tilt_deg": -3.4, "fov_deg": 13.72, "fov_axis": null, "fov_h_deg": null, "fov_v_deg": null, "fov_d_deg": null, "zoom_ratio": 1.0, "zoom_current": 2.5, "zoom_max": 83.33, "timestamp": "2026-03-25 16:14:31", "params_identified": true, "identified_params": {"timestamp": "2026-03-25 16:14:31", "f_mm": 30.0, "pan_deg": 49.12, "tilt_deg": -3.4, "zoom_ratio": 1.0, "zoom_current": 2.5, "zoom_max": 83.33, "fov_deg": 13.72}, "ocr_raw_text": "2026-03-25 16:14:31\n跟踪正常\n云台： 49.120°/-3.400°北偏东49.12\n视场角度：13.72°\n焦距位置：30mm\n放大倍数：2.50/83.33 x1.0", "ocr_normalized_text": "2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°\n焦距:30mm放大倍数:2.50/83.33 x1.0", "W_img": 1920, "H_img": 1080}
+[诊断] OSD 时间戳 2026-03-25 16:14:31 -> 1774426471000
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1001.7 米（来源: ais）
+{"frame": 0, "dist": 1001.7, "bbox": [510, 411, 1177, 586], "y_top": 407, "y_water": 587, "px_bbox": 175.0, "px_final": 180.0, "h_raw": 21.85, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.9014483104788503], "wef": 587.0, "conf": 0.9014483104788503, "roi": [500, 574, 1187, 598], "shift": 0.0, "pred": null, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.4487179487179, "cf": 0.0, "cd": 0.9014483104788503, "hyst": "init", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1001.8 米（来源: ais）
+{"frame": 1, "dist": 1001.8, "bbox": [510, 411, 1177, 586], "y_top": 407, "y_water": 587, "px_bbox": 175.0, "px_final": 180.0, "h_raw": 21.85, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.9956055707990583], "wef": 587.0, "conf": 0.9956055707990583, "roi": [500, 574, 1187, 598], "shift": -1.7801543350515203e-07, "pred": 586.9999998219846, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.4194915254237, "cf": 0.0, "cd": 0.9005767340943411, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1001.9 米（来源: ais）
+{"frame": 2, "dist": 1001.9, "bbox": [509, 412, 1178, 586], "y_top": 408, "y_water": 587, "px_bbox": 174.0, "px_final": 179.74446470949647, "h_raw": 21.73, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.965117969435508], "wef": 587.7444647094965, "conf": 0.965117969435508, "roi": [499, 574, 1188, 598], "shift": 0.16081121563911438, "pred": 587.1608112156391, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.9708333333333, "cf": 0.0, "cd": 0.8715409232719122, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.0 米（来源: ais）
+{"frame": 3, "dist": 1002.0, "bbox": [510, 411, 1175, 586], "y_top": 407, "y_water": 588, "px_bbox": 175.0, "px_final": 181.05546021966381, "h_raw": 21.86, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [588, 0.96899167585056], "wef": 588.0554602196638, "conf": 0.96899167585056, "roi": [500, 574, 1185, 598], "shift": -0.02816570084542036, "pred": 587.716299008651, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.9415322580645, "cf": 0.0, "cd": 0.8752301674767238, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.1 米（来源: ais）
+{"frame": 4, "dist": 1002.1, "bbox": [508, 412, 1175, 586], "y_top": 408, "y_water": 587, "px_bbox": 174.0, "px_final": 179.2559538320985, "h_raw": 21.73, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.9360422586596817], "wef": 587.2559538320985, "conf": 0.9360422586596817, "roi": [498, 574, 1185, 598], "shift": -0.13811873644590378, "pred": 587.9173414832179, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.6930051813472, "cf": 0.0, "cd": 0.8438497701520777, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.2 米（来源: ais）
+{"frame": 5, "dist": 1002.2, "bbox": [507, 412, 1176, 586], "y_top": 408, "y_water": 587, "px_bbox": 174.0, "px_final": 179.02533418398582, "h_raw": 21.73, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.9771189982324631], "wef": 587.0253341839858, "conf": 0.9771189982324631, "roi": [497, 574, 1186, 598], "shift": 0.041218992322683334, "pred": 587.2971728244212, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.4797297297297, "cf": 0.0, "cd": 0.8829704745071076, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.3 米（来源: ais）
+{"frame": 6, "dist": 1002.3, "bbox": [508, 410, 1177, 586], "y_top": 406, "y_water": 586, "px_bbox": 176.0, "px_final": 180.9492766831827, "h_raw": 21.99, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [586, 0.9631734840013201], "wef": 586.9492766831827, "conf": 0.9631734840013201, "roi": [498, 574, 1187, 598], "shift": -0.26927781105041504, "pred": 586.7560563729354, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.868, "cf": 0.0, "cd": 0.8696890323822095, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.3 米（来源: ais）
+{"frame": 7, "dist": 1002.3, "bbox": [508, 410, 1177, 586], "y_top": 406, "y_water": 586, "px_bbox": 176.0, "px_final": 180.94671437342163, "h_raw": 21.99, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [586, 0.9631734840013201], "wef": 586.9467143734216, "conf": 0.9631734840013201, "roi": [498, 574, 1187, 598], "shift": -4.5030051909478175e-10, "pred": 586.9492766827324, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.868, "cf": 0.0, "cd": 0.8696890323822095, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.4 米（来源: ais）
+{"frame": 8, "dist": 1002.4, "bbox": [507, 409, 1177, 584], "y_top": 405, "y_water": 586, "px_bbox": 175.0, "px_final": 181.25995986036207, "h_raw": 21.87, "h": 22.52, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [586, 1.0], "wef": 586.2599598603621, "conf": 1.0, "roi": [497, 572, 1187, 596], "shift": -0.5366986393928528, "pred": 586.4100157340288, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.4964539007092, "cf": 0.0, "cd": 0.911324716424244, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.5 米（来源: ais）
+{"frame": 9, "dist": 1002.5, "bbox": [505, 411, 1177, 584], "y_top": 407, "y_water": 585, "px_bbox": 173.0, "px_final": 178.95818602608358, "h_raw": 21.62, "h": 22.58, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [585, 0.9591580971576499], "wef": 585.9581860260836, "conf": 0.9591580971576499, "roi": [495, 572, 1187, 596], "shift": 0.023561582900583744, "pred": 586.2835214432627, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.375, "cf": 0.0, "cd": 0.8658648544358569, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.6 米（来源: ais）
+{"frame": 10, "dist": 1002.6, "bbox": [507, 411, 1176, 584], "y_top": 407, "y_water": 585, "px_bbox": 173.0, "px_final": 178.8852483291198, "h_raw": 21.62, "h": 22.58, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [585, 0.9313231021612203], "wef": 585.8852483291198, "conf": 0.9313231021612203, "roi": [497, 572, 1186, 596], "shift": 0.24923399835824966, "pred": 586.2074200244418, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.156015037594, "cf": 0.0, "cd": 0.8393553353916383, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.7 米（来源: ais）
+{"frame": 11, "dist": 1002.7, "bbox": [508, 411, 1175, 584], "y_top": 408, "y_water": 586, "px_bbox": 173.0, "px_final": 178.61292541877856, "h_raw": 21.62, "h": 22.6, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [586, 1.0], "wef": 586.6129254187786, "conf": 1.0, "roi": [498, 572, 1185, 596], "shift": 0.16555452346801758, "pred": 586.0508028525878, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.0840336134454, "cf": 0.0, "cd": 0.9069501281035117, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.8 米（来源: ais）
+{"frame": 12, "dist": 1002.8, "bbox": [510, 411, 1175, 585], "y_top": 408, "y_water": 587, "px_bbox": 174.0, "px_final": 179.68125295584275, "h_raw": 21.75, "h": 22.58, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.977950275649893], "wef": 587.6812529558428, "conf": 0.977950275649893, "roi": [500, 573, 1185, 597], "shift": 0.44919146597385406, "pred": 587.0621168847524, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.5930232558139, "cf": 0.0, "cd": 0.8837621672856123, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1002.9 米（来源: ais）
+{"frame": 13, "dist": 1002.9, "bbox": [510, 411, 1175, 585], "y_top": 408, "y_water": 588, "px_bbox": 174.0, "px_final": 180.11866503441843, "h_raw": 21.75, "h": 22.57, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [588, 0.9784872204755569], "wef": 588.1186650344184, "conf": 0.9784872204755569, "roi": [500, 573, 1185, 597], "shift": -5.39733757687344e-10, "pred": 587.681252955303, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.562015503876, "cf": 0.0, "cd": 0.8842735433100541, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.0 米（来源: ais）
+{"frame": 14, "dist": 1003.0, "bbox": [511, 411, 1173, 585], "y_top": 408, "y_water": 587, "px_bbox": 174.0, "px_final": 179.4969566473843, "h_raw": 21.75, "h": 22.53, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 1.0], "wef": 587.4969566473843, "conf": 1.0, "roi": [501, 573, 1183, 597], "shift": -0.1544620394706726, "pred": 587.9642029949478, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.1756756756756, "cf": 0.0, "cd": 0.9058163747229441, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.1 米（来源: ais）
+{"frame": 15, "dist": 1003.1, "bbox": [507, 411, 1172, 585], "y_top": 408, "y_water": 587, "px_bbox": 174.0, "px_final": 179.12281148771012, "h_raw": 21.75, "h": 22.51, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.980284462969864], "wef": 587.1228114877101, "conf": 0.980284462969864, "roi": [497, 573, 1182, 597], "shift": -0.0018522311002016068, "pred": 587.4951044162841, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.8297297297297, "cf": 0.0, "cd": 0.8859852028284418, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.1 米（来源: ais）
+{"frame": 16, "dist": 1003.1, "bbox": [508, 411, 1174, 586], "y_top": 408, "y_water": 586, "px_bbox": 175.0, "px_final": 178.96532874544744, "h_raw": 21.88, "h": 22.45, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [586, 1.0], "wef": 586.9653287454474, "conf": 1.0, "roi": [498, 574, 1184, 598], "shift": 0.06544500589370728, "pred": 587.1882564936038, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.2791411042945, "cf": 0.0, "cd": 0.9151789742130685, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.2 米（来源: ais）
+{"frame": 17, "dist": 1003.2, "bbox": [509, 411, 1174, 585], "y_top": 408, "y_water": 586, "px_bbox": 174.0, "px_final": 178.93220392524302, "h_raw": 21.76, "h": 22.43, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [586, 0.9553427989471217], "wef": 586.932203925243, "conf": 0.9553427989471217, "roi": [499, 573, 1184, 597], "shift": 0.26987895369529724, "pred": 587.2352076991427, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 586.8579136690647, "cf": 0.0, "cd": 0.8622312370924968, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.3 米（来源: ais）
+{"frame": 18, "dist": 1003.3, "bbox": [507, 411, 1173, 584], "y_top": 408, "y_water": 587, "px_bbox": 173.0, "px_final": 179.6535931369466, "h_raw": 21.63, "h": 22.38, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.9724898720878103], "wef": 587.6535931369466, "conf": 0.9724898720878103, "roi": [497, 572, 1183, 596], "shift": 0.3148113191127777, "pred": 587.2470152443558, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.582191780822, "cf": 0.0, "cd": 0.8785617829407717, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.4 米（来源: ais）
+{"frame": 19, "dist": 1003.4, "bbox": [507, 411, 1173, 584], "y_top": 408, "y_water": 587, "px_bbox": 173.0, "px_final": 179.99932483420207, "h_raw": 21.64, "h": 22.38, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [587, 0.9741344823130593], "wef": 587.9993248342021, "conf": 0.9741344823130593, "roi": [497, 572, 1183, 596], "shift": -2.9366459264323908e-09, "pred": 587.65359313401, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 587.503125, "cf": 0.0, "cd": 0.8801280783933898, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.5 米（来源: ais）
+{"frame": 20, "dist": 1003.5, "bbox": [507, 411, 1175, 585], "y_top": 408, "y_water": 588, "px_bbox": 174.0, "px_final": 180.8066566025184, "h_raw": 21.76, "h": 22.43, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [588, 0.9893713567608211], "wef": 588.8066566025184, "conf": 0.9893713567608211, "roi": [497, 573, 1185, 597], "shift": 0.7052913308143616, "pred": 588.7046161650164, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 589.202380952381, "cf": 0.0, "cd": 0.8946393873912581, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.6 米（来源: ais）
+{"frame": 21, "dist": 1003.6, "bbox": [506, 410, 1176, 586], "y_top": 407, "y_water": 588, "px_bbox": 176.0, "px_final": 181.41383310047843, "h_raw": 22.02, "h": 22.48, "dev_pct": 0.42, "track": 1, "method": "density_collapse", "we": [588, 0.9797452102916671], "wef": 588.4138331004784, "conf": 0.9797452102916671, "roi": [496, 574, 1186, 598], "shift": 0.11254575103521347, "pred": 588.9192023535536, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 588.3561643835617, "cf": 0.0, "cd": 0.8854716288492066, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.7 米（来源: ais）
+{"frame": 22, "dist": 1003.7, "bbox": [503, 411, 1174, 585], "y_top": 408, "y_water": 588, "px_bbox": 174.0, "px_final": 180.84422203991426, "h_raw": 21.77, "h": 22.56, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [588, 0.9551267612580895], "wef": 588.8442220399143, "conf": 0.9551267612580895, "roi": [493, 573, 1184, 597], "shift": -0.0007919372583273798, "pred": 588.4130411632201, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 588.8382352941177, "cf": 0.0, "cd": 0.862025486912466, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.8 米（来源: ais）
+{"frame": 23, "dist": 1003.8, "bbox": [504, 413, 1174, 586], "y_top": 410, "y_water": 589, "px_bbox": 173.0, "px_final": 179.03094805492606, "h_raw": 21.64, "h": 22.59, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [589, 0.9175395447093672], "wef": 589.0309480549261, "conf": 0.9175395447093672, "roi": [494, 574, 1184, 598], "shift": 0.043902354314923286, "pred": 588.8881243942292, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 588.7554347826087, "cf": 0.0, "cd": 0.8262281378184448, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.9 米（来源: ais）
+{"frame": 24, "dist": 1003.9, "bbox": [505, 414, 1173, 586], "y_top": 411, "y_water": 590, "px_bbox": 172.0, "px_final": 179.4843752624614, "h_raw": 21.52, "h": 22.59, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [590, 0.9732803625886973], "wef": 590.4843752624614, "conf": 0.9732803625886973, "roi": [495, 574, 1183, 598], "shift": 0.14337871968746185, "pred": 589.1743267746135, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 591.3653846153846, "cf": 0.0, "cd": 0.8793146310368545, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1003.9 米（来源: ais）
+{"frame": 25, "dist": 1003.9, "bbox": [505, 414, 1173, 586], "y_top": 411, "y_water": 591, "px_bbox": 172.0, "px_final": 180.11094239933675, "h_raw": 21.52, "h": 22.57, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [591, 0.9732803625886973], "wef": 591.1109423993367, "conf": 0.9732803625886973, "roi": [495, 574, 1183, 598], "shift": 1.8530643686176518e-09, "pred": 590.4843752643145, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 591.3653846153846, "cf": 0.0, "cd": 0.8793146310368545, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1004.0 米（来源: ais）
+{"frame": 26, "dist": 1004.0, "bbox": [504, 414, 1174, 586], "y_top": 411, "y_water": 589, "px_bbox": 172.0, "px_final": 178.84285261884008, "h_raw": 21.52, "h": 22.51, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [589, 0.9053010716525547], "wef": 589.8428526188401, "conf": 0.9053010716525547, "roi": [494, 574, 1184, 598], "shift": 0.05097072757780552, "pred": 591.1619131269146, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 589.25, "cf": 0.0, "cd": 0.8145724491929092, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1004.1 米（来源: ais）
+{"frame": 27, "dist": 1004.1, "bbox": [507, 413, 1175, 586], "y_top": 410, "y_water": 591, "px_bbox": 173.0, "px_final": 181.26066370593742, "h_raw": 21.65, "h": 22.54, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [591, 0.981149361665454], "wef": 591.2606637059374, "conf": 0.981149361665454, "roi": [497, 574, 1185, 598], "shift": 0.04883637838065624, "pred": 589.8916889972207, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 591.797077922078, "cf": 0.0, "cd": 0.8868089158718608, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1004.2 米（来源: ais）
+{"frame": 28, "dist": 1004.2, "bbox": [508, 413, 1175, 586], "y_top": 410, "y_water": 589, "px_bbox": 173.0, "px_final": 179.8472539283498, "h_raw": 21.65, "h": 22.49, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [589, 0.9347340850522554], "wef": 589.8472539283498, "conf": 0.9347340850522554, "roi": [498, 574, 1185, 598], "shift": 0.007402314338833094, "pred": 591.2680660202763, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 589.1089743589744, "cf": 0.0, "cd": 0.8426038905259574, "hyst": "incumbent_only", "bf": false, "bd": false}
+参数解析: 使用默认值参数
+应用手动设置的参数:
+  laser_distance: None -> 0.0
+  f_mm: None -> 30.0
+  pan_deg: None -> 49.12
+  tilt_deg: None -> -3.4
+  fov_deg: None -> 13.72
+  zoom_ratio: None -> 1.0
+  zoom_current: None -> 2.5
+  zoom_max: None -> 83.33
+  timestamp: None -> 2026-03-25 16:14:31
+  params_identified: False -> True
+  identified_params: {} -> {'timestamp': '2026-03-25 16:14:31', 'f_mm': 30.0, 'pan_deg': 49.12, 'tilt_deg': -3.4, 'zoom_ratio': 1.0, 'zoom_current': 2.5, 'zoom_max': 83.33, 'fov_deg': 13.72}
+  ocr_raw_text: None -> 2026-03-25 16:14:31
+跟踪正常
+云台： 49.120°/-3.400°北偏东49.12
+视场角度：13.72°
+焦距位置：30mm
+放大倍数：2.50/83.33 x1.0
+  ocr_normalized_text: None -> 2026-03-25 16:14:31跟踪正常云台: 49.120°/-3.400°北偏东49.12视场角度:13.72°
+焦距:30mm放大倍数:2.50/83.33 x1.0
+  W_img: 1920 -> 1920
+  H_img: 1080 -> 1080
+  由物理焦距反算内参 (f_y=8022.28, FOV=13.65°)
+  注意：传感器宽度按缺省假设值 7.18mm 反推，测高结果与该假设同比例相关
+参数解析结果（已识别）:
+  timestamp: 2026-03-25 16:14:31 
+  f_mm: 30.0 
+  pan_deg: 49.12 
+  tilt_deg: -3.4 
+  zoom_ratio: 1.0 
+  zoom_current: 2.5 
+  zoom_max: 83.33 
+  fov_deg: 13.72 
+使用测距距离: 1004.3 米（来源: ais）
+{"frame": 29, "dist": 1004.3, "bbox": [509, 413, 1176, 586], "y_top": 410, "y_water": 589, "px_bbox": 173.0, "px_final": 179.10514928000543, "h_raw": 21.66, "h": 22.5, "dev_pct": 0.41, "track": 1, "method": "density_collapse", "we": [589, 0.917007218340693], "wef": 589.1051492800054, "conf": 0.917007218340693, "roi": [499, 574, 1186, 598], "shift": 0.17739396542310715, "pred": 590.0246478937729, "hold": null, "derived": null, "fm": "density_collapse", "agree": false, "yf": null, "yd": 589.2, "cf": 0.0, "cd": 0.8257211603244694, "hyst": "incumbent_only", "bf": false, "bd": false}
+[诊断] 已写入 scratch/diag_0_30.json

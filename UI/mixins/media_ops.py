@@ -72,7 +72,13 @@ class MediaOpsMixin:
 
         # 第二步：标记主线程停止，防止它继续发送信号
         try:
-            self.video_thread.is_running = False
+            # 第二十七轮：线程可能正停在"片尾待命"（播完但没退出），
+            # 只置 is_running 的话它会一直卡在等待里 —— 必须调用 stop()，
+            # 由它把等待事件唤醒，线程才会真正退出。
+            if hasattr(self.video_thread, 'stop'):
+                self.video_thread.stop()
+            else:
+                self.video_thread.is_running = False
         except Exception as e:
             print(f"[停止视频] 标记线程停止失败: {e}")
 
@@ -238,6 +244,8 @@ class MediaOpsMixin:
             except Exception as exc:
                 print(f"重置跟踪状态失败: {exc}")
         self._media_mode = 'image'
+        # 回到图片场景：视频会话的"已播完"标记作废
+        self._video_session_ended = False
 
         if hasattr(self, 'ais_result_label'):
             self.ais_result_label.setText("等待同步...")
@@ -447,6 +455,8 @@ class MediaOpsMixin:
             except Exception as exc:
                 print(f"重置跟踪状态失败: {exc}")
             self._media_mode = 'video'
+            # 新的一段视频：作废上一段的"已播完"标记
+            self._video_session_ended = False
             try:
                 self.detector.set_attitude_auto_reference(True)
             except Exception as exc:
@@ -464,6 +474,7 @@ class MediaOpsMixin:
             self.video_thread.detect_signal.connect(self._on_video_detect)
             self.video_thread.progress_signal.connect(self._on_video_progress)
             self.video_thread.error_signal.connect(self._on_video_error)
+            self.video_thread.finished_signal.connect(self._on_video_finished)
             self.video_thread.ocr_params_only_signal.connect(self._on_ocr_params_only) # 重要：连接 OCR 刷新信号
             # 后台检测线程的结果信号：测量记录 / 误差面板 / 指标样本都靠它。
             # 漏连会让"拖进来的视频"没有任何测量结果。
@@ -505,6 +516,8 @@ class MediaOpsMixin:
         except Exception as exc:
             print(f"重置跟踪状态失败: {exc}")
         self._media_mode = 'video'
+        # 新的一段视频：作废上一段的"已播完"标记
+        self._video_session_ended = False
 
         # 视频模式：姿态改正的参考图由系统自动缓存
         # —— 船舶开向桥体、距离由远及近，取**第一个 > 远景门限（3 km）的帧**
@@ -563,6 +576,7 @@ class MediaOpsMixin:
         self.video_thread.detect_signal.connect(self._on_video_detect)
         self.video_thread.progress_signal.connect(self._on_video_progress)
         self.video_thread.error_signal.connect(self._on_video_error)
+        self.video_thread.finished_signal.connect(self._on_video_finished)
         self.video_thread.async_results_signal.connect(self._on_async_results)
         self.video_thread.ocr_params_only_signal.connect(self._on_ocr_params_only)
 
@@ -844,26 +858,101 @@ class MediaOpsMixin:
         self.video_time_label.setText(f"{current_str} / {total_str}")
 
     def _on_slider_pressed(self):
-        """滑块按下时暂停视频"""
+        """滑块按下时暂停视频
+
+        **按下之前**的播放状态要记下来 —— 释放时按它恢复。
+        早先这里在释放时无条件 `pause = False`，于是
+        "用户先按暂停、再拖进度条"会被强行恢复播放，
+        而按钮仍显示「播放」，画面与按钮对不上。
+
+        第二十九轮需求1：还要记下"按下之前**是不是已经播完**"。
+        "播完"和"暂停"是两回事 ——
+        播完时线程停在**片尾待命**（并没有处于 pause 状态），
+        以前这里记下来的是 ``pause=False``，释放时按它恢复成"播放中"，
+        于是用户往回拖一下，画面自己就动了起来。
+        """
         self._slider_pressed = True
         if self.video_thread:
+            self._slider_pause_before = bool(
+                getattr(self.video_thread, 'pause', False))
+            self._slider_ended_before = bool(
+                getattr(self.video_thread, 'playback_finished', False))
             self.video_thread.pause = True
 
     def _on_slider_released(self):
-        """滑块释放时跳转并继续播放"""
+        """滑块释放时跳转，并**恢复拖动前的播放状态**
+
+        · 拖动前是**播放**的 → 释放后**继续播放**；
+        · 拖动前是**暂停**的 → 释放后**仍然暂停**（不自动播放）；
+        · 拖动前**已经播完**（第二十九轮需求1）→ 跳过去但**保持暂停**，
+          画面停在跳转后的那一帧，「播放」按钮保持可用（文案为「播放」），
+          **只有用户点「播放」才继续播放**。
+
+        释放后同时把按钮文案 / 状态栏同步到真实状态，
+        避免出现"按钮写着「播放」、画面却在动"这种对不上的情况。
+        """
         self._slider_pressed = False
-        if self.video_thread:
-            # 滑块是千分比，要换算回帧号
-            total = getattr(self.video_thread, 'total_frames', 0) or 0
-            value = self.video_slider.value()
-            if total > 0:
-                target_frame = int(round(value / float(VIDEO_SLIDER_RANGE) * total))
+        thread = self.video_thread
+        if thread is None:
+            return
+        # 滑块是千分比，要换算回帧号
+        total = getattr(thread, 'total_frames', 0) or 0
+        value = self.video_slider.value()
+        if total > 0:
+            target_frame = int(round(value / float(VIDEO_SLIDER_RANGE) * total))
+        else:
+            target_frame = value
+
+        # 拖动前**已经播完** → 跳转后保持暂停（不自动播放）
+        ended_before = bool(getattr(self, '_slider_ended_before', False))
+        if ended_before:
+            thread.seek_to_frame(target_frame, resume=False)
+            # 播完后往回拖：画面停在跳转后的那一帧，
+            # 「播放」按钮保持可用（文案由 _sync_pause_ui 统一改成「播放」），
+            # **只有用户点「播放」才继续播放**。
+            was_paused = True
+        else:
+            thread.seek_to_frame(target_frame)
+            # 恢复**拖动前**的状态：原先暂停的仍然暂停，原先播放的继续播放
+            was_paused = bool(getattr(self, '_slider_pause_before', False))
+            if hasattr(thread, 'pause'):
+                thread.pause = was_paused
+        self._sync_pause_ui(was_paused)
+
+    def _sync_pause_ui(self, paused):
+        """把「暂停 / 播放」状态同步到按钮文案、状态栏与相关按钮的可用性
+
+        单独抽出来是为了让 **拖动进度条** 与 **点击暂停按钮** 走同一套逻辑，
+        不会出现两处文案各写一份、改一处漏一处的情况。
+        """
+        try:
+            btn = getattr(self, 'pause_video_btn', None)
+            label = getattr(self, 'status_label', None)
+            if paused:
+                if label is not None:
+                    label.setText("已暂停")
+                if btn is not None:
+                    btn.setText("播放")
+                    # 暂停时「播放」按钮必须**可用** ——
+                    # 播完之后往回拖进度条正是靠它继续播放
+                    # （第二十九轮需求1）。
+                    btn.setEnabled(True)
+                # 暂停时可以导入图片和视频
+                for name in ('open_img_btn', 'open_video_btn'):
+                    b = getattr(self, name, None)
+                    if b is not None:
+                        b.setEnabled(True)
             else:
-                target_frame = value
-            self.video_thread.seek_to_frame(target_frame)
-            # 恢复播放
-            if hasattr(self.video_thread, 'pause'):
-                self.video_thread.pause = False
+                if label is not None:
+                    label.setText("播放中...")
+                if btn is not None:
+                    btn.setText("暂停")
+                for name in ('open_img_btn', 'open_video_btn'):
+                    b = getattr(self, name, None)
+                    if b is not None:
+                        b.setEnabled(False)
+        except Exception as exc:
+            print(f"[视频] 同步播放状态失败: {exc}")
 
     def _on_slider_value_changed(self, value):
         """滑块值改变时更新显示"""
@@ -892,10 +981,176 @@ class MediaOpsMixin:
         # 恢复按钮状态
         self._force_stop_video()
 
+    def _on_video_finished(self):
+        """视频自然播放完毕
+
+        播放到片尾**不自动重播**（同一段画面不再被重复检测、重复落库）。
+        画面保留在最后一帧上。
+
+        第二十六轮修的 bug：视频播完后"图片 / 视频"等组件**全部点不动**。
+        原因有两层：
+
+        1. 播放期间 ``open_img_btn`` / ``open_video_btn`` 被禁用
+           （防止播放中切换数据源），而"停止"按钮在播完后又被禁掉 ——
+           于是**唯一的恢复入口没了**，界面就此死锁；
+        2. 线程对象的 ``is_running`` 仍是 True、信号也没断开，
+           后台 OCR / 异步检测还在往界面上写结果。
+
+        第二十七轮追加：播完之后**不结束会话**，线程停在"片尾待命"，
+        用户**可以拖动进度条回看**，暂停/播放/停止等控制仍然可用
+        （只要进度没播完，播放功能就应当能继续用）。
+        """
+        self.status_label.setText("视频播放完毕（不自动重播，可拖动进度条回看）")
+        self._finish_video_session(keep_session=True)
+
+    def _finish_video_session(self, keep_session: bool = False):
+        """视频自然播完后的收尾
+
+        :param keep_session: ``True`` = **保留会话**（第二十七轮的新口径）：
+            线程不停、信号不断，停在"片尾待命"状态，
+            用户仍可拖动进度条回看、暂停/播放/停止照常可用；
+            ``False`` = 彻底收尾（停线程、断信号、释放线程对象）。
+
+        与 :meth:`_force_stop_video` 的区别：那个函数会把画面清成占位文字，
+        这里要保留最后一帧（用户还要看结果）。
+        """
+        if keep_session:
+            self._enter_playback_standby()
+            return
+
+        thread = getattr(self, 'video_thread', None)
+        if thread is not None:
+            # 1) 通知后台 OCR 线程停止
+            try:
+                thread._stop_ocr_threads = True
+            except Exception:
+                pass
+            # 2) 标记主线程停止（线程自己的 finally 也会置位）
+            try:
+                thread.is_running = False
+            except Exception:
+                pass
+            # 3) 若处于暂停态，先恢复播放，线程才有机会看到停止标志
+            try:
+                if getattr(thread, 'pause', False):
+                    thread.pause = False
+            except Exception:
+                pass
+            # 4) 断开所有信号：旧线程的异步结果不能继续流到界面上
+            for sig in ('frame_signal', 'detect_signal', 'progress_signal',
+                        'error_signal', 'ocr_params_only_signal',
+                        'async_results_signal', 'params_signal',
+                        'ships_signal'):
+                try:
+                    getattr(thread, sig).disconnect()
+                except Exception:
+                    pass
+            # 5) 等线程真正退出（最多 1.5 s）
+            try:
+                if thread.isRunning():
+                    thread.wait(1500)
+            except Exception:
+                pass
+
+        self.video_thread = None
+
+        # 恢复界面：**图片 / 视频按钮必须重新可用**，否则用户被卡死
+        self.open_img_btn.setEnabled(True)
+        self.open_video_btn.setEnabled(True)
+        self.pause_video_btn.setEnabled(False)
+        self.stop_video_btn.setEnabled(False)
+        self.pause_video_btn.setText("暂停")
+        # 图片导航按钮：视频模式下没有图片序列，保持禁用
+        self.prev_img_btn.setEnabled(False)
+        self.next_img_btn.setEnabled(False)
+        # 检测频率只在视频里有效
+        try:
+            self.freq_combo.setEnabled(False)
+        except Exception:
+            pass
+        # 进度条停在 100%，告诉用户"放完了"
+        try:
+            self.progress_bar.setValue(100)
+            self.progress_bar.setVisible(True)
+            self.video_slider.setValue(self.video_slider.maximum())
+        except Exception:
+            pass
+        # 视频会话结束标记：供"执行综合测量"按钮判断当前是不是视频场景
+        self._video_session_ended = True
+
+    # ------------------------------------------------------------------
+    def _enter_playback_standby(self):
+        """进入"片尾待命"状态（第二十七轮）
+
+        视频播完之后**不结束会话**：线程停在等待里（见
+        ``VideoProcessThread.run`` 的片尾分支），用户可以：
+
+        * 拖动进度条 → 跳回那一段继续播（:meth:`_on_slider_released`）；
+        * 点「播放」→ 从当前进度（或开头）重新播（:meth:`toggle_video_pause`）；
+        * 点「暂停」→ 暂停（拖动进度条之后进度没播完时照常可用）；
+        * 点「停止」或换数据源 → 彻底收尾（:meth:`stop_video`）。
+
+        界面状态：进度条停在 100 %，暂停/停止按钮**恢复可用**，
+        "打开图片 / 打开视频"也保持可用（用户可以随时换数据源）。
+        """
+        try:
+            # 进度停在 100%，滑块也拉满（用户从这里往回拖）
+            self.progress_bar.setValue(100)
+            self.progress_bar.setVisible(True)
+            self.video_slider.setValue(self.video_slider.maximum())
+
+            # 播放/暂停、停止按钮恢复可用（播完之后还能继续用）
+            self.pause_video_btn.setEnabled(True)
+            self.pause_video_btn.setText("播放")
+            self.stop_video_btn.setEnabled(True)
+
+            # 换数据源的入口同样保持可用
+            self.open_img_btn.setEnabled(True)
+            self.open_video_btn.setEnabled(True)
+        except Exception as exc:
+            print(f"[视频] 进入片尾待命状态失败: {exc}")
+
+        # 视频会话结束标记：供"执行综合测量"按钮判断当前是不是视频场景
+        self._video_session_ended = True
+
+    def _restart_after_playback_finished(self):
+        """播完之后点「播放」：从当前进度（滑块在末尾则从头）继续播
+
+        第二十七轮：以前播完之后按钮被禁用，想再看一遍只能重新打开视频；
+        现在播完只是"停在末尾"，点播放就能接着看。
+        """
+        thread = getattr(self, 'video_thread', None)
+        if thread is None:
+            return
+        total = int(getattr(thread, 'total_frames', 0) or 0)
+        value = int(self.video_slider.value())
+        maximum = int(self.video_slider.maximum())
+        at_end = value >= maximum - 1
+        if total > 0:
+            target = 0 if at_end else int(round(value / float(maximum) * total))
+        else:
+            target = 0
+        # 唤醒"片尾待命"的线程并跳到目标帧
+        thread.seek_to_frame(target)
+        try:
+            thread.pause = False
+        except Exception:
+            pass
+        self._video_session_ended = False
+        if at_end or maximum <= 0:
+            self.progress_bar.setValue(0)
+        else:
+            self.progress_bar.setValue(int(round(value / float(maximum) * 100)))
+        self.pause_video_btn.setText("暂停")
+        self.status_label.setText("播放中...")
+        self.open_img_btn.setEnabled(False)
+        self.open_video_btn.setEnabled(False)
+
     def stop_video(self):
         #停止视频播放
         # 重置滑块状态
         self._slider_pressed = False
+        self._slider_ended_before = False
         self._video_progress_frac = 0.0
         self.video_slider.setMaximum(VIDEO_SLIDER_RANGE)
         self.video_slider.setValue(0)
@@ -907,7 +1162,12 @@ class MediaOpsMixin:
         # 先标记线程停止
         if self.video_thread:
             try:
-                self.video_thread.is_running = False
+                # 第二十七轮：线程可能停在"片尾待命"，只置标志的话它醒不过来，
+                # 必须走 stop()（它会把等待事件唤醒）。
+                if hasattr(self.video_thread, 'stop'):
+                    self.video_thread.stop()
+                else:
+                    self.video_thread.is_running = False
             except:
                 pass
 
@@ -936,6 +1196,10 @@ class MediaOpsMixin:
                 pass
             try:
                 self.video_thread.error_signal.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+            try:
+                self.video_thread.finished_signal.disconnect()
             except (TypeError, RuntimeError):
                 pass
             try:
@@ -972,19 +1236,15 @@ class MediaOpsMixin:
     def toggle_video_pause(self):
         """暂停/继续视频"""
         try:
-            if self.video_thread and self.video_thread.isRunning():
-                self.video_thread.toggle_pause()
-                if self.video_thread.pause:
-                    self.status_label.setText("已暂停")
-                    self.pause_video_btn.setText("播放")
-                    # 暂停时可以导入图片和视频
-                    self.open_img_btn.setEnabled(True)
-                    self.open_video_btn.setEnabled(True)
-                else:
-                    self.status_label.setText("播放中...")
-                    self.pause_video_btn.setText("暂停")
-                    self.open_img_btn.setEnabled(False)
-                    self.open_video_btn.setEnabled(False)
+            thread = self.video_thread
+            if thread and thread.isRunning():
+                # 第二十七轮：播完之后线程停在"片尾待命"，
+                # 此时点「播放」= 从当前进度（末尾则从头）继续播。
+                if bool(getattr(thread, 'playback_finished', False)):
+                    self._restart_after_playback_finished()
+                    return
+                thread.toggle_pause()
+                self._sync_pause_ui(bool(thread.pause))
         except Exception as e:
             print(f"暂停视频错误: {e}")
             import traceback
@@ -1003,14 +1263,24 @@ class MediaOpsMixin:
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb_frame.shape
 
+            # 确保有有效的尺寸
+            if w <= 0 or h <= 0:
+                return
+
+            if getattr(self, '_fs_reference_mode', False):
+                # 姿态参考图全屏：主画面是参考图，待测画面退到**画中画**。
+                # 这里给画中画用**原始分辨率**，不做缩放 —— 画中画会按
+                # 控件尺寸再缩一次，预先缩过就只剩一层糊。
+                qt_img = QImage(rgb_frame.data, w, h, w * ch, QImage.Format_RGB888)
+                self.frame_label.set_pip_pixmap(QPixmap.fromImage(qt_img), '待测画面')
+                self._roi_display_size = (w, h)
+                self.frame_label.set_image_size(w, h)
+                return
+
             # 缩放适配（保持比例）
             label_size = self.frame_label.size()
             label_w = max(label_size.width(), 1)
             label_h = max(label_size.height(), 1)
-
-            # 确保有有效的尺寸
-            if w <= 0 or h <= 0:
-                return
 
             scale = min(label_w / w, label_h / h)
             # 确保scale有效
@@ -1289,8 +1559,16 @@ class MediaOpsMixin:
                 detector.clear_attitude_reference_image()
             except Exception as exc:
                 print(f"[姿态] 清除参考图失败: {exc}")
+        # **手动参考图与自动参考帧都要清**：
+        # 视频模式自动缓存的远景帧存在 _auto_reference_image 里，
+        # 只清 _reference_image 的话，下一次刷新画中画时它又被捡回来
+        # （画中画还在、角点已经变成 0 个 —— 用户看到的正是这个现象）。
         self._reference_image = None
         self._reference_path = None
+        self._auto_reference_image = None
+        self._reference_frame_numpy = None
+        self._pip_caption = ''
+        self._last_pip_corner_count = None
         self._set_reference_panel_visible(False)
         self.status_label.setText("已清除参考图：不进行姿态改正")
         self._refresh_correction_status()
@@ -1319,10 +1597,21 @@ class MediaOpsMixin:
         if label is None or frame is None or not hasattr(label, 'set_pip_pixmap'):
             return
         try:
+            # 留一份**原始分辨率**的标注图：全屏查看姿态参考图时用得上
+            # （画中画那份被缩到 640px，直接放大会糊）。
+            self._reference_frame_numpy = frame
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb.shape
             if w <= 0 or h <= 0:
                 return
+
+            if getattr(self, '_fs_reference_mode', False):
+                # 参考图全屏：参考图是**主画面**（原分辨率），
+                # 待测画面在画中画里（由 show_frame 负责）。
+                qt_native = QImage(rgb.data, w, h, w * ch, QImage.Format_RGB888)
+                label.setPixmap(QPixmap.fromImage(qt_native))
+                return
+
             # 画中画最终只占画面宽度的 ~1/3，这里先缩到 640 px 封顶，
             # 交给 paintEvent 再按实际控件尺寸缩放
             if w > 640:
@@ -1360,6 +1649,23 @@ class MediaOpsMixin:
         if ref_img is None:
             ref_img = getattr(self, '_auto_reference_image', None)
         if detector is None or ref_img is None:
+            return
+
+        # 检测器里已经没有参考图了 → 画中画必须一起消失。
+        #
+        # 以前只盯着界面上的 `_reference_image` / `_auto_reference_image`，
+        # 结果是：清掉参考图后界面变量可能还留着旧的自动参考帧，
+        # 下一次刷新又把画中画画了回来（角点已是 0 个）。
+        # 以**检测器**的参考图状态为准，画中画与它严格同生共死。
+        try:
+            has_ref = detector.get_attitude_reference_image() is not None
+        except Exception:
+            has_ref = True
+        if not has_ref:
+            self._reference_image = None
+            self._auto_reference_image = None
+            self._reference_frame_numpy = None
+            self._set_reference_panel_visible(False)
             return
 
         if use_cached:

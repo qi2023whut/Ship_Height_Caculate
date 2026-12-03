@@ -453,26 +453,38 @@ class ResultOpsMixin:
     def _ship_card_html(self, ship, index, T, title="", from_roi=False):
         """生成单艘船的结果卡片 HTML
 
+        排版按用户给的样例（第二十四轮定稿）：**三行，每行若干项同行排布**，
+        每一项写成「标签：数值」：
+
+            船舶 1   置信度：85%   高度：24.04 m   MMSI：413289060
+            原始高度：21.39 m   测量高度：24.04 m   平滑高度：23.77 m
+            改正量：+2.6497 m (+12.39%)   距离：1108 m   水线方法：光流法   水线置信度：36%
+
+        实现要点：
+        · **不用表格、更不用 colspan** —— Qt 富文本会把跨列内容压成竖排中文；
+          这里用三个 ``<div>`` 当行，行间用 ``border-bottom`` 分隔。
+        · 每一项整体 ``white-space: nowrap``，保证「标签：数值」不会被拆到两行；
+          但**整行仍然可以换行**（面板变窄时换行，而不是横向溢出）。
+        · 不再出现检测框像素坐标。
+
         :param ship: 检测结果
         :param index: 序号（从 0 开始）
         :param T: 颜色令牌
         :param title: 卡片标题
         :param from_roi: 是否来自手动检测框（用不同颜色区分）
         """
-        x1, y1, x2, y2 = ship.bbox
-        pixel_height = ship.y_water - ship.y_top
-
-        # 船舶标题 - 置信度和测量高度
+        # ---- 高度 ----
         if ship.height > 0:
             height_text = f"{ship.height:.2f} m"
         else:
             height_text = "未计算"
 
-        # 原始高度
+        # 原始高度（检测框像素口径直接换算出来的改正前高度）
         raw_height_text = f"{ship.raw_height:.2f} m" if ship.raw_height > 0 else "--"
 
         # 距离
-        distance_text = f"{ship.used_distance:.0f} m" if ship.used_distance > 0 else "--"
+        distance_text = (f"{ship.used_distance:.0f} m"
+                         if ship.used_distance > 0 else "--")
 
         # 改正量 - 用语义色标注（正/负号决定用强调色还是成功色）
         correction_text = "--"
@@ -482,12 +494,17 @@ class ResultOpsMixin:
             if abs(correction_amount) > 0.0001:
                 c_color = T['accent'] if correction_amount >= 0 else T['warning']
                 correction_text = (f"<span style='color: {c_color}; font-weight: 600;'>"
-                                   f"{correction_amount:+.4f} m ({correction_ratio:+.2f}%)</span>")
+                                   f"{correction_amount:+.4f} m "
+                                   f"({correction_ratio:+.2f}%)</span>")
 
-        # 高度高亮显示（带背景色的胶囊）
+        # 高度高亮显示
         #
-        # 超过桥梁净空阈值时换成告警色并加「⚠ 超限」角标，
+        # 超过桥梁净空阈值时换成告警色并加「⚠超限」角标，
         # 让操作员一眼看到哪条船有撞桥风险。
+        #
+        # 第二十三轮起卡片改成"四列三行"的紧凑网格，格子很窄 ——
+        # 高度值不再用整块胶囊底色（底色一换行就很难看），
+        # 改成**强调色数字 + 独立的 ⚠超限 小角标**。
         threshold = 0.0
         detector = getattr(self, 'detector', None)
         if detector is not None:
@@ -495,20 +512,15 @@ class ResultOpsMixin:
         over = threshold > 0 and ship.height > threshold
 
         if ship.height > 0:
-            if over:
-                height_display = (f"<span style='background: {T['danger_soft']}; "
-                                  f"color: {T['danger']}; padding: 3px 10px; "
-                                  f"border-radius: 10px; font-weight: 600;'>"
-                                  f"{ship.height:.2f} m ⚠ 超限</span>")
-            else:
-                height_display = (f"<span style='background: {T['accent_soft']}; "
-                                  f"color: {T['accent']}; padding: 3px 10px; "
-                                  f"border-radius: 10px; font-weight: 600;'>"
-                                  f"{ship.height:.2f} m</span>")
+            height_display = (f"<span style='color: {T['accent']}; font-weight: 600;'>"
+                              f"{ship.height:.2f} m</span>")
         else:
-            height_display = (f"<span style='background: {T['danger_soft']}; "
-                              f"color: {T['danger']}; padding: 3px 10px; "
-                              f"border-radius: 10px; font-weight: 600;'>未计算</span>")
+            height_display = (f"<span style='color: {T['danger']}; font-weight: 600;'>"
+                              f"未计算</span>")
+        if over:
+            height_display += (f" <span style='background: {T['danger_soft']}; "
+                               f"color: {T['danger']}; padding: 1px 5px; "
+                               f"border-radius: 8px; font-weight: 600;'>⚠超限</span>")
 
         # 航迹信息（目标跟踪）：优先显示 MMSI（统一身份标识，跨会话不变），
         # 没有 MMSI 时才退回会话内的航迹号
@@ -527,42 +539,26 @@ class ResultOpsMixin:
         if mmsi:
             track_value = mmsi
             track_color = T['accent']
+            track_label = "MMSI"
         elif roi_idx is not None and int(roi_idx) >= 0:
             prefix = f"框{int(roi_idx) + 1} 内"
             if roi_tid is not None and int(roi_tid) >= 0:
                 prefix += f" #{int(roi_tid)}"
             track_value = prefix
             track_color = T['warning']
+            track_label = "航迹"
         elif track_id is not None and track_id >= 0:
             track_value = f"#{track_id}" + (f" {status_cn}" if status_cn else "")
             track_color = T['text2']
+            track_label = "航迹"
+        else:
+            track_label = "MMSI"
 
-        # 平滑高度（卡尔曼滤波后的稳定值）
+        # 平滑高度（时序滤波后的稳定值）
         smooth_text = "--"
         smoothed = getattr(ship, 'smoothed_height', None)
         if smoothed is not None and smoothed > 0:
             smooth_text = f"{smoothed:.2f} m"
-
-        # 分割精化信息（步骤 F1）
-        #
-        # 拆成三个独立字段（Δh / 精化高度 / 上下边缘），
-        # 不再拼成一长串 —— 长串会把卡片撑宽。
-        seg_text_short = "--"
-        seg_px_text = "--"
-        seg_edges_text = "--"
-        seg_info = getattr(ship, 'segmentation_info', None) or {}
-        if seg_info.get('valid'):
-            seg_text_short = f"{seg_info.get('delta_h_edge', 0.0):+.2f} px"
-            # 分割精化后的上下边缘与像素高度（比 Δh 更直观）
-            y_top = seg_info.get('y_top')
-            y_bottom = seg_info.get('y_bottom')
-            seg_px = seg_info.get('pixel_height')
-            if not seg_px and y_top is not None and y_bottom is not None:
-                seg_px = int(y_bottom) - int(y_top)
-            if seg_px:
-                seg_px_text = f"{int(seg_px)} px"
-            if y_top is not None and y_bottom is not None:
-                seg_edges_text = f"{int(y_top)} / {int(y_bottom)}"
 
         # 水线检测方法（视频走光流法，图片走密度塌陷法）
         #
@@ -579,97 +575,145 @@ class ResultOpsMixin:
         except (TypeError, ValueError):
             wl_conf_text = '--'
 
+        # ---- 双判据融合（第二十八轮需求3）------------------------------
+        #
+        # 视频链路上水线由"光流水线 + 结构密度塌陷法"两个判据融合给出，
+        # 界面必须写清楚是**融合**还是**哪一个主导**、两者差多少像素，
+        # 否则用户看到数值变化时无从判断是判据在动还是目标在动。
+        wl_fusion = edge_info.get('waterline_fusion') or {}
+        wl_mode = str(wl_fusion.get('mode') or '')
+        wl_fusion_text = '--'
+        if wl_mode == 'averaged':
+            try:
+                _delta = float(wl_fusion.get('delta_px') or 0.0)
+            except (TypeError, ValueError):
+                _delta = 0.0
+            wl_method_text = '光流法（双判据融合）'
+            wl_fusion_text = f'两判据一致 Δ{_delta:.1f}px'
+        elif wl_mode == 'optical_flow':
+            wl_method_text = '光流法'
+            wl_fusion_text = '光流主导'
+        elif wl_mode == 'density_collapse':
+            wl_method_text = '密度塌陷法'
+            wl_fusion_text = '密度主导'
+
+        # ---- 透视交叉校验（第二十八轮需求7）--------------------------
+        #
+        # 交付口径是平行投影 H = h·d/f，它忽略"上下边缘到光轴的视角差"。
+        # 船离光轴远或相机有俯仰时，这是一个**系统性**偏差，
+        # 误差改正器纠正不了。这里把逐点射线模型的对照结果报出来，
+        # 偏差大时用告警色提示，避免"数字看着准、其实有偏"。
+        persp_text = '--'
+        persp_color = T['text']
+        try:
+            _dev = float(getattr(ship, 'perspective_deviation_pct', 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _dev = 0.0
+        if abs(_dev) >= 0.5:
+            try:
+                _ray = float(getattr(ship, 'ray_model_height', 0.0) or 0.0)
+            except (TypeError, ValueError):
+                _ray = 0.0
+            persp_text = f'{_dev:+.1f}%（射线模型 {_ray:.2f} m）'
+            if abs(_dev) >= 3.0:
+                persp_color = T['warning']
+
         # 富文本里的字号也要跟缩放走 —— 否则缩到 150% 时卡片标题
         # 仍是 13px（周围控件都变大了），视觉上就是"字体出格"。
         fs_body_html = font_px('font_body')
         fs_caption_html = font_px('font_caption')
 
-        # 表格样式：
-        # · **一个字段一格**，标签和值写在同一格里 —— 4 列 × 3 行，每行四个字段；
-        # · **整张表里一个 colspan 都没有** ——
-        #   Qt 的表格布局遇到跨列单元格时，会把"跨列单元格放不下的宽度缺口"
-        #   全压到跨列起始的那一列上，那一列于是被挤到最窄，
-        #   中文变成竖排（一个值一个字一行）。
-        #   实测（tools/_probe_card.py）：带 colspan 时第 2 列恒为 2 行，
-        #   去掉 colspan 后每格都是 1 行。
-        # · 标签不换行（nowrap）、值可以换行 —— 面板再窄也不会横向溢出；
-        # · border-spacing 设成 0，改用单元格内边距控制间距，
-        #   不再出现"两项之间空一大片"的空隙。
-        cell = (f"padding: 3px 10px 3px 0; vertical-align: top; "
-                f"font-size: {fs_caption_html}px;")
-        label_span = f"color: {T['text3']}; white-space: nowrap;"
-        value_span = f"color: {T['text']};"
+        # ---- 行样式 --------------------------------------------------
+        # 第二十四轮定稿的排版：**三行，每行若干项同行**，每项「标签：数值」。
+        #
+        #   船舶 1   置信度：85%   高度：24.04 m   MMSI：413289060
+        #   原始高度：21.39 m   测量高度：24.04 m   平滑高度：23.77 m
+        #   改正量：+2.6497 m (+12.39%)   距离：1108 m   水线方法：光流法   水线置信度：36%
+        #
+        # · **不用表格**（更不用 colspan）—— Qt 富文本会把跨列内容压成竖排中文；
+        #   三个 ``<div>`` 当行，行间用 ``border-bottom`` 分隔。
+        # · 每一项整体 nowrap（「标签：数值」不被拆行），
+        #   但整行仍然可以换行 —— 面板再窄宁可换行，也不要横向溢出。
+        # · 项与项之间用不换行空格拉开（普通空格在 HTML 里会被折叠）。
+        gap = '&nbsp;&nbsp;&nbsp;'
+        row_style = (f"padding: 5px 0; font-size: {fs_caption_html}px; "
+                     f"color: {T['text']}; line-height: 150%;")
+        sep_style = f"border-bottom: 1px solid {T['border']};"
 
-        def _field(label, value_html):
-            """一个「标签 + 值」字段单元格"""
-            return (f"<td style='{cell}'><span style='{label_span}'>{label}</span> "
-                    f"<span style='{value_span}'>{value_html}</span></td>")
+        def _item(label, value_html):
+            """一项：「标签：数值」，整体不换行"""
+            return (f"<span style='white-space: nowrap;'>"
+                    f"<span style='color: {T['text3']};'>{label}：</span>"
+                    f"<span style='color: {T['text']};'>{value_html}</span>"
+                    f"</span>")
 
-        # 每行四个字段，三行放完主要数值
-        grid_rows = [
-            [("像素高度", f"{pixel_height} px"),
-             ("原始高度", raw_height_text),
-             ("测量高度", height_text),
-             ("距离", distance_text)],
-            [("MMSI" if mmsi else "航迹",
-              f"<span style='color: {track_color}; font-weight: 600;'>"
-              f"{track_value}</span>"),
-             ("平滑高度", smooth_text),
-             ("改正量", correction_text),
-             ("水线方法", wl_method_text)],
-            [("水线置信度", wl_conf_text),
-             ("分割Δh", seg_text_short),
-             ("精化高度", seg_px_text),
-             ("上下边缘", seg_edges_text)],
-        ]
+        mmsi_display = (f"<span style='color: {track_color}; font-weight: 600;'>"
+                        f"{track_value}</span>")
 
         # 手动检测框里检出的船用另一种颜色区分，避免和自动检测混在一起
         card_accent = T['warning'] if from_roi else T['accent']
         card_title = title or f"船舶 {index + 1}"
 
+        # 第 1 行：船号 + 置信度 + 高度 + MMSI
+        row1 = (
+            f"<span style='font-weight: 600; font-size: {fs_body_html}px; "
+            f"color: {T['text']}; white-space: nowrap;'>{card_title}</span>"
+            + gap
+            + _item("置信度", f"{ship.confidence:.0%}")
+            + gap
+            + _item("高度", height_display)
+            + gap
+            + _item(track_label, mmsi_display)
+        )
+        # 第 2 行：三个高度口径
+        row2 = (
+            _item("原始高度", raw_height_text)
+            + gap
+            + _item("测量高度", height_text)
+            + gap
+            + _item("平滑高度", smooth_text)
+        )
+        # 第 3 行：改正量 + 距离 + 水线信息
+        row3 = (
+            _item("改正量", correction_text)
+            + gap
+            + _item("距离", distance_text)
+            + gap
+            + _item("水线方法", wl_method_text)
+            + gap
+            + _item("水线置信度", wl_conf_text)
+        )
+        # 第 4 行：双判据融合明细 + 透视交叉校验（第二十八轮）
+        row4 = (
+            _item("水线判据", wl_fusion_text)
+            + gap
+            + f"<span style='white-space: nowrap;'>"
+              f"<span style='color: {T['text3']};'>透视偏差：</span>"
+              f"<span style='color: {persp_color};'>{persp_text}</span>"
+              f"</span>"
+        )
+
         html = f"""
         <div style='background: {T['surface']}; border: 1px solid {T['border']};
-                    border-radius: 12px; padding: 0 14px 12px 14px; margin-bottom: 12px;'>
-            <table style='width: 100%; border-collapse: collapse;
-                          border-spacing: 0; background: {T['surface_alt']};
-                          border-top: 3px solid {card_accent};'>
-                <tr>
-                    <td style='padding: 8px 4px; font-weight: 600;
-                               font-size: {fs_body_html}px; color: {T['text']};'>
-                        {card_title}
-                    </td>
-                    <td style='padding: 8px 4px; text-align: right; white-space: nowrap;
-                               font-size: {fs_caption_html}px; color: {T['text2']};'>
-                        置信度 {ship.confidence:.0%}
-                    </td>
-                    <td style='padding: 8px 4px; text-align: right;
-                               font-size: {fs_caption_html}px;'>
-                        {height_display}
-                    </td>
-                </tr>
-            </table>
-
-            <table style='width: 100%; border-collapse: collapse;
-                          border-spacing: 0; font-size: {fs_caption_html}px;
-                          color: {T['text']}; margin-top: 8px;' cellpadding='0'>
+                    border-top: 3px solid {card_accent};
+                    border-radius: 12px; padding: 2px 14px 10px 14px; margin-bottom: 12px;'>
+            <div style='{row_style}{sep_style}'>{row1}</div>
+            <div style='{row_style}{sep_style}'>{row2}</div>
+            <div style='{row_style}{sep_style}'>{row3}</div>
+            <div style='{row_style}'>{row4}</div>
+        </div>
 """
 
-        for _row in grid_rows:
-            html += "<tr>" + "".join(_field(_lab, _val) for _lab, _val in _row) + "</tr>"
-
-        html += "</table>"
-
-        # 检测框坐标：整行文字（四个坐标值放一格会挤成竖排）
-        html += (f"<div style='{cell} padding-top: 6px;'>"
-                 f"检测框 ({x1}, {y1}) → ({x2}, {y2})</div>")
+        # 检测框像素坐标：**不再展示**。
+        # 交付要求"直接删除该条检测框坐标信息" —— 坐标对操作员没有意义，
+        # 画面上本来就有检测框，画中画/数据库里也留有原始坐标。
 
         if from_roi:
             # 手动框内的船不落正式测量记录，标注出来免得和正式结果混淆
-            html += (f"<div style='{cell}'><span style='color: {T['warning']};'>"
+            html += (f"<div style='{row_style}'>"
+                     f"<span style='color: {T['warning']};'>"
                      f"来源 手动检测框内检测（补充检测，不计入正式测量记录）"
                      f"</span></div>")
-
-        html += "</div>"
 
         return html
 
@@ -1037,15 +1081,31 @@ class ResultOpsMixin:
         # Hz格式: 1Hz=每秒1次, 2Hz=每秒2次, 5Hz=每秒5次, 10Hz=每秒10次
 
         # 解析频率值（Hz）
+        #
+        # 第二十八轮需求4：**优先读 item data**。
+        # 以前这里只按文字解析（"1HZ" in "10HZ" 之类），
+        # 文字一改（比如写成 "1 Hz"）就整条失效；
+        # 现在条目自带整型 data，直接取，取不到再退回文字解析。
         old_hz = self.detect_hz
-        if "1HZ" in freq_text.upper():
-            self.detect_hz = 1
-        elif "2HZ" in freq_text.upper():
-            self.detect_hz = 2
-        elif "5HZ" in freq_text.upper():
-            self.detect_hz = 5
-        elif "10HZ" in freq_text.upper():
-            self.detect_hz = 10
+        hz = None
+        try:
+            data = self.freq_combo.itemData(index)
+            if data is not None:
+                hz = int(data)
+        except (TypeError, ValueError):
+            hz = None
+        if hz is None:
+            upper = freq_text.upper().replace(' ', '')
+            if "1HZ" in upper:
+                hz = 1
+            elif "2HZ" in upper:
+                hz = 2
+            elif "5HZ" in upper:
+                hz = 5
+            elif "10HZ" in upper:
+                hz = 10
+        if hz is not None and hz > 0:
+            self.detect_hz = hz
 
         print(f"[频率切换] 从 {old_hz}Hz 切换到 {self.detect_hz}Hz")
 
