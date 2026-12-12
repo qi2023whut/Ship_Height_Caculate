@@ -27,6 +27,7 @@
 
 ![演示视频](./assets/videos/视频演示.gif)
 
+完整演示演示视频可见：[点击查看完整演示视频](https://github.com/qi2023whut/Ship_Height_Caculate/releases/download/V1.0/full_demo_video.mp4)  
 
 ---
 
@@ -236,7 +237,7 @@ Ship_Project/
 - 检测模型：[yolo11n.pt](./models/yolo11n.pt)、[best.pt](./models/best.pt)   (均在项目中models文件夹下，其中yolo11n为官方下载模型，未做改动，主要用于best.pt的训练。best.pt为基于yolo11n训练的单类别[船舶]的检测模型)  
 - 分割模型：[yolo11n-seg.pt](./models/yolo11n-seg.pt)  (在项目中models文件夹下，其为官方下载模型，未做改动。主要用于图像的分割，感兴趣的可以尝试自己训练一个分割模型，亦或者使用[SAM](https://github.com/facebookresearch/sam2)做进一步尝试)  
 - OCR模型：[oonx](./assets/ocr_models/onnx)已随项目提供，感兴趣的可尝试不同的OCR模型  
-- 测试数据：在 [test_example_data](test_example_data) 中提供了 AIS 数据、4 张测试图片（船舶 MMSI 均为 413289060）与一段样例视频；**两段完整测试视频体积较大（各约 140 MB），放在仓库的 Releases 里**，见 [Releases](https://github.com/qi2023whut/Ship_Height_Caculate/releases)。
+- 测试数据：在 [test_example_data](test_example_data) 中提供了 AIS 数据、4 张测试图片（船舶 MMSI 均为 413289060）与一段样例视频；可[点击这里下载测试视频](https://github.com/qi2023whut/Ship_Height_Caculate/releases/download/V1.0/413289060.1.mp4)
 
 
 
