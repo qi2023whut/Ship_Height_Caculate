@@ -299,7 +299,7 @@ class ResultOpsMixin:
         source_text = {
             'ais': "AIS", 'ocr': "OCR", 'manual': "手动",
             'fixed': "固定值", 'serial': "激光雷达", 'network': "网络测距",
-            'none': "无",
+            'hardware': "硬件测距", 'none': "无",
         }.get(source_key, source_key or "OCR")
 
         if getattr(self, '_ais_tracking_active', False) and getattr(self, 'distance_m', 0) > 0:
@@ -425,12 +425,13 @@ class ResultOpsMixin:
         if not ships_info and not roi_ships:
             fs_sub = font_px('font_subhead')
             fs_cap = font_px('font_caption')
-            self.ships_result_text.setHtml(f"""
+            html = f"""
                 <div style='text-align: center; padding: 32px 20px; color: {T['text3']};'>
                     <p style='font-size: {fs_sub}px; font-weight: 600; color: {T['text2']};'>暂无检测结果</p>
                     <p style='font-size: {fs_cap}px; margin-top: 6px;'>请导入图片或视频开始检测</p>
                 </div>
-            """)
+            """
+            self._set_ships_html(html)
             return
 
         # 构建结果文本
@@ -448,6 +449,19 @@ class ResultOpsMixin:
                 title=f"检测框 {roi_index + 1} 内船舶 {seen[roi_index]}",
                 from_roi=True)
 
+        self._set_ships_html(html)
+
+    def _set_ships_html(self, html: str) -> None:
+        """写入结果面板的富文本 —— **内容没变就不重设**
+
+        ``setHtml()`` 会让 Qt 重新解析整段富文本并重排版，是界面上最贵的
+        操作之一。视频模式下检测频率是 1 Hz 而帧率是 30 Hz，
+        非检测帧上这份内容其实**一个像素都没变**，
+        不做这个判断就等于每帧白重排一次版。
+        """
+        if getattr(self, '_last_ships_html', None) == html:
+            return
+        self._last_ships_html = html
         self.ships_result_text.setHtml(html)
 
     def _ship_card_html(self, ship, index, T, title="", from_roi=False):
@@ -1038,7 +1052,6 @@ class ResultOpsMixin:
             "模型文件 (*.pt *.pth);;所有文件 (*)"
         )
         if file_path:
-            self.custom_model_path = file_path
             model_name = os.path.basename(file_path)
             existing_items = [self.model_combo.itemText(i) for i in range(self.model_combo.count())]
             if model_name not in existing_items:
@@ -1108,6 +1121,13 @@ class ResultOpsMixin:
             self.detect_hz = hz
 
         print(f"[频率切换] 从 {old_hz}Hz 切换到 {self.detect_hz}Hz")
+
+        # 检测器也要知道新频率：程序化调用 detect_ships() 时，
+        # OSD OCR 的识别节奏是按它算的（1 Hz → 每秒识别一次）。
+        try:
+            self.detector.set_detection_hz(self.detect_hz)
+        except Exception as e:
+            print(f"[频率切换] 同步检测器失败: {e}")
 
         self.status_label.setText(f"检测频率: {freq_text}")
 

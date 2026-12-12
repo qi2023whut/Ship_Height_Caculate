@@ -12,6 +12,23 @@ from UI.style import set_role
 class MediaOpsMixin:
     """媒体处理：图片打开/导航、视频播放/控制、画面显示"""
 
+    def _last_open_dir(self) -> str:
+        """打开文件对话框的初始目录 —— 上次打开的目录
+
+        受「设置 → 启动时回到上次打开的目录」开关控制（默认开）。
+        目录已经被删掉时回退到空串（对话框从上次打开的位置开始）。
+        """
+        prefs = getattr(self, 'prefs', None)
+        if prefs is None:
+            return ''
+        try:
+            if not prefs.auto_load_last_dir:
+                return ''
+            folder = str(prefs.last_dir or '')
+            return folder if folder and os.path.isdir(folder) else ''
+        except Exception:
+            return ''
+
     def open_image(self):
         """打开图片并检测"""
         try:
@@ -25,7 +42,8 @@ class MediaOpsMixin:
             self._set_freq_hint("仅视频")
 
             file_path, _ = QFileDialog.getOpenFileName(
-                self, "选择图片", "", "Image Files (*.bmp *.jpg *.png *.jpeg)"
+                self, "选择图片", self._last_open_dir(),
+                "Image Files (*.bmp *.jpg *.png *.jpeg)"
             )
             if not file_path:
                 return
@@ -124,7 +142,6 @@ class MediaOpsMixin:
 
         # 第六步：重置滑块状态
         # （滑块量程固定为 0~1000，不再随视频长度变化，无需重置最大值标记）
-        self._video_progress_frac = 0.0
 
         # 第七步：停止视频线程 (❌ 修复：不存在 stop() 方法，只设置标志)
         try:
@@ -500,7 +517,8 @@ class MediaOpsMixin:
         self._force_stop_video()
         self._stop_extract_thread()
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "选择视频", "", "Video Files (*.mp4 *.avi *.mov *.mkv)"
+            self, "选择视频", self._last_open_dir(),
+            "Video Files (*.mp4 *.avi *.mov *.mkv)"
         )
         if not file_path:
             return
@@ -606,7 +624,13 @@ class MediaOpsMixin:
             return
 
         # 调试输出
-        print(f"[UI接收] frame.shape={frame.shape if frame is not None else None}, ships={len(ships_info)}, params.valid={params.get('valid') if params else None}, is_detect={is_detect_frame}")
+        #
+        # 以前这里每帧都拼一条字符串并打印（视频 30 fps → 每秒 30 次格式化 +
+        # 控制台输出）。打包成 exe 后 stdout 还可能是无缓冲管道，
+        # 逐帧打印本身就成了可观的开销。现在只在检测帧打印。
+        if is_detect_frame:
+            print(f"[UI接收] frame.shape={frame.shape if frame is not None else None}, "
+                  f"ships={len(ships_info)}, params.valid={params.get('valid') if params else None}")
 
         # 缓存有效的相机参数，用于非检测帧时保持显示
         if params and params.get('valid'):
@@ -633,10 +657,8 @@ class MediaOpsMixin:
         self.show_frame(frame)
 
         # 更新船舶信息面板
-        if ships_info:
-            print(f"[UI] 显示{len(ships_info)}艘船舶的高度信息")
-            for i, ship in enumerate(ships_info):
-                print(f"  船舶{i+1}: height={ship.height:.3f}m, raw_height={ship.raw_height:.3f}m, used_distance={ship.used_distance:.0f}m")
+        # （逐帧打印每艘船的高度 → 每次检测都刷一屏，删掉；
+        #   需要看明细时用「检测结果」面板或精度统计页）
 
         self.update_camera_params(params)
         # 手动检测框里的船也要留着：逐帧刷新不能把框内结果冲掉
@@ -816,7 +838,6 @@ class MediaOpsMixin:
     def _apply_video_progress(self, frac, total):
         """把一个进度比例（0~1）同步到滑块 / 百分比条 / 时间标签"""
         frac = max(0.0, min(1.0, float(frac)))
-        self._video_progress_frac = frac
 
         # 百分比进度条
         self.progress_bar.setValue(int(round(frac * 100)))
@@ -1151,7 +1172,6 @@ class MediaOpsMixin:
         # 重置滑块状态
         self._slider_pressed = False
         self._slider_ended_before = False
-        self._video_progress_frac = 0.0
         self.video_slider.setMaximum(VIDEO_SLIDER_RANGE)
         self.video_slider.setValue(0)
 
@@ -1535,7 +1555,6 @@ class MediaOpsMixin:
             return
 
         self._reference_image = img
-        self._reference_path = file_path
         self._set_reference_panel_visible(True)
         # 立刻把参考图画出来（不等下一次检测）
         try:
@@ -1564,7 +1583,6 @@ class MediaOpsMixin:
         # 只清 _reference_image 的话，下一次刷新画中画时它又被捡回来
         # （画中画还在、角点已经变成 0 个 —— 用户看到的正是这个现象）。
         self._reference_image = None
-        self._reference_path = None
         self._auto_reference_image = None
         self._reference_frame_numpy = None
         self._pip_caption = ''

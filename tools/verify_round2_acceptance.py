@@ -174,7 +174,7 @@ check('需求3：标注绘制代码里不含模型名', not hits, str(hits))
 # ======================================================================
 section('B. 界面默认状态（离屏运行）')
 
-from PyQt5.QtWidgets import QApplication, QDoubleSpinBox, QComboBox  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QDoubleSpinBox  # noqa: E402
 
 from UI.style import enable_high_dpi_scaling  # noqa: E402
 
@@ -326,7 +326,6 @@ check('需求11：同一帧内 5 条航迹拿到互不相同的颜色槽位',
 check('需求11：调色板容量足够', len(TRACK_PALETTE) >= len(ids))
 
 # ---- 需求 4：尾迹是滑动窗口（超出只留最新） ---------------------
-from Core.measurement.types import ShipDetectionResult  # noqa: E402
 detector.set_draw_options(show_trails=True, max_trails=3, max_trail_points=4)
 trails = detector.get_track_trails(max_trails=3, max_points=4)
 check('需求4：get_track_trails 按 max_points 截断（滑动窗口）',
@@ -404,8 +403,20 @@ if thread is not None:
           f'ROI 结果 {len(roi_res)} 个，检出 {n_roi_ships} 艘')
 
 # ---- 需求 4（续）：视频跑过之后，尾迹必须是滑动窗口 ---------------
+#
+# 注意：这里**必须等**尾迹出现再断言，不能"检测完就查"。
+# 视频检测是 1 Hz，而且**第一帧**要额外付模型/分割/ORB 的一次性开销
+# （实测 ~3.4 s），尾迹要等同一条船被**关联命中 2 次**才会出现 ——
+# 也就是说最早也要等到第二次检测完成（实测 ~12 s）。
+# 以前的写法把"OCR 调了几次"当前置条件，等 OCR 够了就断言，
+# 于是 OCR 一变快（识别阈值修好、det 改成长边封顶之后），
+# 断言就跑在尾迹出现之前，测试反而变红了 —— 与被测功能无关。
 detector.set_draw_options(show_trails=True, max_trails=5, max_trail_points=6)
 trails = detector.get_track_trails()
+deadline = time.time() + 40
+while time.time() < deadline and not trails:
+    pump(app, 0.3)
+    trails = detector.get_track_trails()
 over = {k: len(v) for k, v in trails.items() if len(v) > 6}
 point_counts = {k: len(v) for k, v in trails.items()}
 check('需求4：尾迹点数不超过设定值（滑动窗口，超出只留最新）', not over,

@@ -2,8 +2,9 @@
 """
 界面对话框与可复用控件
 
-- MMSIDistanceDialog：AIS 船舶距离计算窗口
+- ElidedLabel：文字过长时自动省略的标签
 - DragDropLabel：支持拖拽上传的标签控件
+- PiPDisplayLabel / RoiCanvasLabel：画中画与 ROI 画布控件
 """
 import os
 
@@ -11,15 +12,7 @@ from PyQt5.QtCore import Qt, pyqtSignal, QRect
 from PyQt5.QtCore import QSize
 from PyQt5.QtGui import (QColor, QDragEnterEvent, QDropEvent, QPainter,
                          QPen, QPixmap, QFont, QFontMetrics)
-from PyQt5.QtWidgets import (
-    QDialog, QFileDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QAbstractItemView, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QSizePolicy,
-)
-
-from Core.distance.integrated_distance_calculator import (  # type: ignore
-    AISDataReader, CAMERA_LAT, CAMERA_LON, haversine,
-)
+from PyQt5.QtWidgets import QLabel, QSizePolicy
 
 
 class ElidedLabel(QLabel):
@@ -71,124 +64,6 @@ class ElidedLabel(QLabel):
 
     def sizeHint(self):  # noqa: N802
         return QSize(self.minimumWidth(), super().sizeHint().height())
-
-
-class MMSIDistanceDialog(QDialog):
-    """AIS 船舶距离计算窗口"""
-    distance_selected = pyqtSignal(float)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("AIS 船舶距离计算")
-        self.setMinimumSize(600, 450)
-        self.reader = None
-        self._init_ui()
-
-    def _init_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setSpacing(10)
-
-        # 文件选择区域
-        file_group = QGroupBox("数据文件")
-        file_layout = QHBoxLayout(file_group)
-        self.file_edit = QLineEdit()
-        self.file_edit.setPlaceholderText("选择 AIS .csv 文件")
-        # 不预填任何默认路径：交付到别的电脑上时项目目录里的文件并不存在，
-        # 写死的默认路径只会让人以为"是不是坏了"。一律手动导入。
-
-        self.file_btn = QPushButton("浏览...")
-        self.file_btn.clicked.connect(self._browse_file)
-        self.load_btn = QPushButton("加载数据")
-        self.load_btn.clicked.connect(self._load_data)
-        file_layout.addWidget(self.file_edit)
-        file_layout.addWidget(self.file_btn)
-        file_layout.addWidget(self.load_btn)
-        layout.addWidget(file_group)
-
-        # 船号输入区域
-        mmsi_group = QGroupBox("查询")
-        mmsi_layout = QHBoxLayout(mmsi_group)
-        mmsi_layout.addWidget(QLabel("船号(MMSI):"))
-        self.mmsi_edit = QLineEdit()
-        self.mmsi_edit.setPlaceholderText("请输入 MMSI")
-        self.calc_btn = QPushButton("查询轨迹与距离")
-        self.calc_btn.setProperty("variant", "success")
-        self.calc_btn.clicked.connect(self._calc_distance)
-        mmsi_layout.addWidget(self.mmsi_edit)
-        mmsi_layout.addWidget(self.calc_btn)
-        layout.addWidget(mmsi_group)
-
-        # 结果表格
-        self.table = QTableWidget()
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["时间", "经度", "纬度", "距离(m)"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.itemDoubleClicked.connect(self._on_item_double_clicked)
-        layout.addWidget(self.table)
-
-        hint = QLabel("提示：双击表格中的某一行，即可将该距离返回应用到主界面的手动参数中。")
-        hint.setProperty("role", "caption")
-        layout.addWidget(hint)
-
-    def _browse_file(self):
-        file_path, _ = QFileDialog.getOpenFileName(self, "选择AIS数据", "", "CSV Files (*.csv)")
-        if file_path:
-            self.file_edit.setText(file_path)
-
-    def _load_data(self):
-        file_path = self.file_edit.text().strip()
-        if not os.path.exists(file_path):
-            QMessageBox.warning(self, "错误", "文件不存在")
-            return
-
-        try:
-            self.reader = AISDataReader(file_path)
-            self.reader.load_data()
-            QMessageBox.information(self, "成功", f"成功加载 {len(self.reader.mmsi_index)} 艘船舶数据")
-        except Exception as e:
-            QMessageBox.critical(self, "错误", f"加载数据失败: {str(e)}")
-
-    def _calc_distance(self):
-        if not hasattr(self, 'reader') or self.reader is None or not self.reader.is_loaded:
-            QMessageBox.warning(self, "错误", "请先加载数据")
-            return
-        mmsi_str = self.mmsi_edit.text().strip()
-        if not mmsi_str:
-            QMessageBox.warning(self, "提示", "请输入有效的 MMSI")
-            return
-
-        trajectory = self.reader.get_ship_trajectory(mmsi_str)
-        if not trajectory:
-            QMessageBox.warning(self, "提示", "找不到该船轨迹或该船在数据中没有记录")
-            self.table.setRowCount(0)
-            return
-
-        self.table.setRowCount(len(trajectory))
-        for row, point in enumerate(trajectory):
-            ship_lat = point['latitude']
-            ship_lon = point['longitude']
-            record_time = point['datetime_str']
-            dist = haversine(CAMERA_LAT, CAMERA_LON, ship_lat, ship_lon)
-
-            self.table.setItem(row, 0, QTableWidgetItem(record_time))
-            self.table.setItem(row, 1, QTableWidgetItem(f"{ship_lon:.6f}"))
-            self.table.setItem(row, 2, QTableWidgetItem(f"{ship_lat:.6f}"))
-
-            dist_item = QTableWidgetItem(f"{dist:.2f}")
-            dist_item.setTextAlignment(Qt.AlignCenter)
-            self.table.setItem(row, 3, dist_item)
-
-    def _on_item_double_clicked(self, item):
-        row = item.row()
-        dist_str = self.table.item(row, 3).text()
-        try:
-            dist_val = float(dist_str)
-            self.distance_selected.emit(dist_val)
-            self.accept()
-        except ValueError:
-            pass
 
 
 class DragDropLabel(QLabel):
@@ -293,11 +168,6 @@ class PiPDisplayLabel(DragDropLabel):
     def pip_offset(self):
         """画中画相对默认位置的偏移 ``(dx, dy)``"""
         return tuple(self._pip_offset)
-
-    def reset_pip_position(self) -> None:
-        """把画中画放回默认位置（右下角）"""
-        self._pip_offset = (0, 0)
-        self.update()
 
     # -- 鼠标事件 --------------------------------------------------
     def mousePressEvent(self, event):

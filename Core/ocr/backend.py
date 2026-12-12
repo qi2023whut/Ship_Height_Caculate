@@ -11,16 +11,12 @@ PaddleOCR / Tesseract 两条备用路径已按"难实现就删代码"的要求�
 
 并发安全说明（多线程 ROI 识别的基础）
 ------------------------------------
-* **RapidOCR(ONNX)**：``RapidOCR.__call__`` 在不传 ``**kwargs`` 的情况下不会修改任何
-  实例配置（``text_score`` / ``postprocess_op.box_thresh`` 等只在传参时才会被改写）；
-  ``text_det.postprocess_op``（DBPostProcess）、``text_rec.postprocess_op``
-  （CTCLabelDecode）、``text_cls.postprocess_op``（ClsPostProcess）在推理过程中都是
-  **只读**的；``OrtInferSession`` 底层走 ``onnxruntime.InferenceSession.run``，
-  ONNX Runtime 官方保证同一 Session 的并发 ``run`` 是线程安全的。
-  唯一被写入的成员是 ``TextDetector.preprocess_op``，而 RapidOCR 的检测预处理参数
-  （``limit_side_len``/``limit_type``）来自配置且与输入尺寸无关，取值恒定，
-  因此并发写入不会改变任何一路的检测行为。
-  → RapidOCR 实例本身可以安全地被多个线程并发调用。
+**RapidOCR(ONNX)** 实例本身可以安全地被多个线程并发调用：
+``__call__`` 不传 ``**kwargs`` 时不修改任何实例配置；
+``text_det`` / ``text_rec`` / ``text_cls`` 的 ``postprocess_op`` 在推理中都是只读的；
+ONNX Runtime 官方保证同一 Session 的并发 ``run`` 线程安全。
+唯一被写入的 ``TextDetector.preprocess_op``，其参数来自配置且与输入尺寸无关，
+取值恒定，并发写入不会改变任何一路的检测行为。
 """
 from __future__ import annotations
 
@@ -29,7 +25,6 @@ import sys
 import traceback
 from typing import List, Optional, Tuple
 
-import cv2
 import numpy as np
 
 from ..utils.app_paths import get_logs_dir
@@ -37,7 +32,37 @@ from .paths import get_ocr_model_dirs, get_rapid_onnx_models
 from .types import OCRBackend, OCRTextItem
 
 #: 红外/热像 OSD 的识别分数阈值（RapidOCR 默认 0.5，对热像文字偏严）
+#:
+#: 注意：RapidOCR 的置信度阈值是 **全局** 参数 ``text_score``。
+#: 以前这里传的是 ``rec_score_thresh`` —— 它会被塞进 Rec 子配置里，
+#: 但 TextRecognizer 从不读它，**阈值根本没被改过**（一直是默认的 0.5），
+#: 打印出来的"识别阈值 0.3"是假的。
 RAPID_SCORE_THRESH = 0.3
+
+#: ONNX Runtime 的算子内并行线程数。
+#:
+#: 三个 ROI 是**并行**识别的，而每个 ORT session 默认会吃掉全部核心
+#: （``intra_op_num_threads`` 默认 = 0 = 全部物理核）。
+#: 3 个 ROI × 12 核 = 36 个线程抢 12 个核，实测单帧 OCR 从 1.2 s 变成 4.5 s。
+#: 限制每个 session 的线程数，让"ROI 级并行"真正拿到核。
+OCR_INTRA_THREADS = 4
+
+#: ORT 图级并行线程数：1（并发由 ROI 线程池负责，图级并行只会加剧抢占）
+OCR_INTER_THREADS = 1
+
+#: 文本检测（DBNet）的输入尺寸策略。
+#:
+#: RapidOCR 默认是 ``limit_type='min' / limit_side_len=736``，
+#: 意思是"把图像**短边**放大到至少 736 像素"再送进检测网络。
+#: 本项目的 OSD 区域又宽又扁（例如 1152×486 的右上角区域），
+#: 于是被**放大**成 736×1742 = 128 万像素 —— 比原图还大，
+#: 检测耗时随之暴涨（实测三个 ROI 合计 3.3 s）。
+#:
+#: 改成 ``limit_type='max'`` 后变成"长边不超过 960"，同一批 ROI 只剩 39 万像素，
+#: 检测耗时降到约 1/2.3，而**识别出的文字完全一致**（实测逐条比对）。
+#: OSD 文字在画面里本来就很大，缩到 960 仍能稳定检出。
+OCR_DET_LIMIT_TYPE = 'max'
+OCR_DET_LIMIT_SIDE_LEN = 960
 
 
 def _is_frozen() -> bool:
@@ -128,7 +153,15 @@ class OCREngine:
             if os.path.exists(cls_model):
                 load_params["cls_model_path"] = cls_model
             # 热像 OSD 文字对比度低，阈值放宽到 0.3
-            load_params["rec_score_thresh"] = RAPID_SCORE_THRESH
+            # （RapidOCR 的置信度阈值是**全局**参数 text_score；
+            #   传 rec_score_thresh 会落进 Rec 子配置且从不被读取 —— 那是无效参数）
+            load_params["text_score"] = RAPID_SCORE_THRESH
+            # 文本检测的输入尺寸策略：长边封顶 960（不要把扁 ROI 放大）
+            load_params["det_limit_type"] = OCR_DET_LIMIT_TYPE
+            load_params["det_limit_side_len"] = OCR_DET_LIMIT_SIDE_LEN
+            # 限制每个 ORT session 的线程数，避免三个并行 ROI 互相抢核
+            load_params["intra_op_num_threads"] = OCR_INTRA_THREADS
+            load_params["inter_op_num_threads"] = OCR_INTER_THREADS
 
             self.rapid_ocr = RapidOCR(**load_params)
             self.actual_backend = OCRBackend.RAPID
@@ -143,13 +176,23 @@ class OCREngine:
 
     def warmup(self) -> None:
         """
-        引擎预热：先跑一次空图，把首次推理的 3~5 秒开销提前消化掉，
+        引擎预热：先跑一次"带文字"的图，把首次推理的 3~5 秒开销提前消化掉，
         保证正式识别第一张图时能 1 秒内返回。
+
+        为什么必须画字而不是用空图：
+        空图（纯黑）跑完整流水线时，**文本检测**找不到任何框，
+        于是**文字识别模型（rec）根本没被调用** —— 而 rec 的首次推理
+        才是真正的大头（实测首次 ~1.7 s，后续每次只要 ~0.25 s）。
+        用空图预热等于没预热 rec，正式识别第一帧时照样卡 1.7 s。
         """
         if self.actual_backend != OCRBackend.RAPID:
             return
         try:
-            self.rapid_ocr(np.zeros((100, 100, 3), dtype=np.uint8))
+            import cv2
+            dummy = np.full((200, 640, 3), 255, dtype=np.uint8)
+            cv2.putText(dummy, "WARMUP 12345", (20, 120),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 2)
+            self.rapid_ocr(dummy)
             print("[OCR] 引擎预热完成")
         except Exception:
             pass

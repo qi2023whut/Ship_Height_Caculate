@@ -695,7 +695,7 @@ def _req3():
     因此本节的断言按新口径重写，"取代关系"在文档里同步登记。
     """
     from UI.style import (AUTO_SCALE_MAX, AUTO_SCALE_MIN, compute_auto_scale,
-                          get_auto_scale, get_effective_scale, get_ui_scale,
+                          get_auto_scale, get_effective_scale,
                           scale_px, set_auto_scale, set_ui_scale)
 
     # ---- 3.1 缩放系数推导：不再按屏幕大小放大 -----------------------

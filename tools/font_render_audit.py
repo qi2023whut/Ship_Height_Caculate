@@ -74,7 +74,7 @@ def main() -> int:
     # ---- 豆腐块检测：汉字与私用区码位的字形必须不同 ----
     print("\n=== 2. 中文字形（无豆腐块） ===")
     try:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw
         font = D._get_font(28, False)
         check("字体对象可创建", font is not None, type(font).__name__)
 

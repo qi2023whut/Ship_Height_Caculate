@@ -2,28 +2,20 @@
 """
 视场角几何换算（无第三方依赖，纯 math）
 
-为什么单独抽出来：
-    "焦距 ↔ 视场角 ↔ 像素焦距"这条换算链同时被两条链路使用：
+"焦距 ↔ 视场角 ↔ 像素焦距"这条换算链同时被两条链路使用：
+``Core/ocr/parser.py``（从 OSD 文本读视场角，要区分水平/垂直/对角）与
+``Core/camera/params_parser.py``（用视场角换算像素焦距 f）。
+两条链路必须用**同一套公式**，否则 OCR 报的轴向与相机侧理解一旦不一致，
+像素焦距就会差一个像幅比（16:9 → 1.78 倍），测高结果同样差这么多倍。
+放在这里由两处共同 import，从根上杜绝两份实现跑偏。
 
-        Core/ocr/parser.py        从 OSD 文本里读出视场角，并要知道它是
-                                  水平 / 垂直 / 对角哪一种
-        Core/camera/params_parser.py
-                                  用视场角换算像素焦距 f
+坐标与口径约定（像元为方形，f_x == f_y）::
 
-    两条链路必须用**同一套公式**，否则 OCR 报的轴向与相机侧的理解一旦
-    不一致，像素焦距就会差一个像幅比（16:9 → 1.78 倍），测高结果同样
-    差这么多倍。放在这里，由两处共同 import，从根上杜绝两份实现跑偏。
-
-坐标与口径约定
---------------
-    像元为方形（f_x == f_y），于是
-
-        f = (W_img / 2) / tan(fov_h / 2)          fov_h = **水平**视场角
-        tan(fov_v / 2) = tan(fov_h / 2) / aspect
-        tan(fov_d / 2) = tan(fov_h / 2) · sqrt(1 + 1/aspect²)
+    f = (W_img / 2) / tan(fov_h / 2)          fov_h = **水平**视场角
+    tan(fov_v / 2) = tan(fov_h / 2) / aspect
+    tan(fov_d / 2) = tan(fov_h / 2) · sqrt(1 + 1/aspect²)
 
     其中 aspect = W_img / H_img。
-
     针孔关系：W_sensor = 2 · f_mm · tan(fov_h / 2)
 """
 from __future__ import annotations

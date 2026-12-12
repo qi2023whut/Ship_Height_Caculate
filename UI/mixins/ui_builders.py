@@ -6,6 +6,7 @@
 方法体从原 UI/main_window.py 原样搬运，行为保持不变。
 """
 from .common import *  # noqa: F401,F403
+from PyQt5.QtCore import QEvent
 from UI.prefs import DETECT_HZ_STEPS
 from UI.style import (apply_app_font, get_stylesheet,
                       get_ui_scale, resolve_dark, scale_px, set_role,
@@ -124,7 +125,7 @@ class UiBuildersMixin:
     _UI_STATE_COMBOS = (
         'sr_scale_combo', 'trail_count_combo', 'trail_point_combo',
         'model_combo',
-        'segmentation_model_combo', 'optical_method_combo',
+        'segmentation_model_combo',
         'freq_combo', 'db_source_type_combo',
     )
     _UI_STATE_EDITS = (
@@ -791,16 +792,13 @@ class UiBuildersMixin:
         # （控制面板内容多，sizeHint 高度大；给它固定高度，
         #   画面区就能把窗口里剩下的空间全吃掉）
         #
-        # 第二十六轮修的 bug：默认打开界面时，**视频百分比进度条显示不全**，
-        # 得往下滚动才能找到。原因是控制面板的默认高度按"没打开视频"算的
-        # —— 滑块 / 时间标签 / 百分比条在没打开视频时是隐藏的，
-        # Qt 的 sizeHint 不计隐藏控件，于是面板被"量矮"了；
-        # 一打开视频，进度区就长出来把面板撑高，超出可视高度 →
-        # 进度条被挤到折叠线以下。
+        # 第二十六轮修的 bug：默认打开界面时**视频百分比进度条显示不全**，
+        # 原因是控制面板的默认高度按"没打开视频"算的 —— 滑块/时间标签/
+        # 百分比条没打开视频时是隐藏的，Qt 的 sizeHint 不计隐藏控件；
+        # 一打开视频，进度区就长出来把面板撑高，超出可视高度。
         #
-        # 真正的"量一次"必须等界面**显示出来**之后做：
-        # 构建期控件还没被 polish，隐藏→显示不会触发布局重算，
-        # 量出来的还是旧高度。所以这里先按 320 px 起步，
+        # 真正的"量一次"必须等界面**显示出来**之后做：构建期控件还没被
+        # polish，隐藏→显示不会触发布局重算。这里先按 320 px 起步，
         # 再由 _reserve_control_panel_height() 在首次显示后修正。
         ctrl_h = scale_px(320)
         # 控制面板允许被拖矮（矮了就出滚动条），但不许被拖没
@@ -1842,10 +1840,6 @@ class UiBuildersMixin:
         self.sr_inter_area_checkbox.toggled.connect(lambda: self._toggle_feature_sr())
         sr_layout.addWidget(self.sr_inter_area_checkbox)
 
-        # 保存原来的复选框引用（保持兼容性）
-        self.sr_checkbox = self.sr_bicubic_checkbox
-        self.sr_method_combo = self.sr_scale_combo
-
         # 将超分辨率组添加到滚动区域
         scroll_layout.addWidget(sr_group)
 
@@ -1872,12 +1866,6 @@ class UiBuildersMixin:
         self.optical_farneback_checkbox = QCheckBox("Farneback 方法")
         self.optical_farneback_checkbox.toggled.connect(self._toggle_feature_optical)
         optical_layout.addWidget(self.optical_farneback_checkbox)
-
-        # 保存原来的复选框引用
-        self.optical_checkbox = self.optical_lk_checkbox
-        self.optical_method_combo = QComboBox()
-        self.optical_method_combo.addItems(["lucas_kanade", "farneback"])
-        self.optical_method_combo.setVisible(False)
 
         # 将光流法组添加到滚动区域
         scroll_layout.addWidget(optical_group)
@@ -2285,28 +2273,41 @@ class UiBuildersMixin:
         horizontal_header.setSectionResizeMode(QHeaderView.Interactive)
         horizontal_header.setHighlightSections(False)
         horizontal_header.setSortIndicatorShown(True)
-        self.db_table.setColumnWidth(0, scale_px(80))   # ID 列
-        self.db_table.setColumnWidth(1, scale_px(60))   # 来源
+        horizontal_header.setMinimumSectionSize(scale_px(24))
 
-        # 时间列和 MMSI 列的宽度（跟着缩放走，否则大屏上字被裁）
-        self.db_table.setColumnWidth(2, scale_px(220))  # yyyy-mm-dd hh:mm:ss
-        self.db_table.setColumnWidth(3, scale_px(150))  # 9 位 MMSI
-        self.db_table.setColumnWidth(12, scale_px(160))  # 航迹
-        # 第二十九轮（需求3）：**最后一列随窗口宽度伸展** ——
-        # 以前 13 列全是固定宽度，窗口拉宽到 4K 屏时，
-        # 表格右边空出一大片，界面看着"只占某一个地方"。
-        # 让最后一列吃掉剩余空间，表格就铺满整个面板。
-        horizontal_header.setSectionResizeMode(12, QHeaderView.Stretch)
-        # 反过来，表格**比面板窄的时候也不能把列挤扁** ——
-        # 13 列加起来约 1400 px，面板只有 640 px，
-        # Qt 会把每列按比例压到 ~48 px，表头文字只剩"…"。
-        # 给表格一个"列宽之和"的下限，多出来的部分由滚动条承担
-        # （这一页本来就套在滚动区域里，横向滚是允许的）。
-        _min_table_w = sum(self.db_table.columnWidth(i)
-                           for i in range(self.db_table.columnCount()))
-        self.db_table.setMinimumWidth(_min_table_w)
+        # 13 列的列宽按**可用宽度自适应**（见 _apply_db_column_widths）：
+        # 每列下限 = 表头文字宽，理想 = 能放下典型取值，
+        # 富余宽度按"理想-下限"分配。
+        # 以前这里是写死的 80/60/220/150/160 + 其余默认 100，
+        # 13 列合计 1502px，而右面板只有 ~835px ——
+        # 表格的最小宽度会把整页内容撑到 1520px，
+        # 「查询条件」卡片跟着被挤出可视区。
+        self._db_col_min, self._db_col_ideal, self._db_col_protected = \
+            self._db_column_plan()
+        for i, w in enumerate(self._db_col_min):
+            self.db_table.setColumnWidth(i, w)
+        # 表格自己的最小宽度 = 各列下限之和；
+        # 外面再套一层横向滚动区域，所以超宽时是**表格内部出滚动条**，
+        # 不会把整页撑破。
+        self.db_table.setMinimumWidth(sum(self._db_col_min))
 
-        layout.addWidget(self.db_table, 1)
+        # 表格单独套滚动区域：列宽实在放不下时（150% 缩放 + 窄屏），
+        # 只有表格横向滚动，「查询条件」等控件始终留在可视区。
+        self.db_table_scroll = QScrollArea()
+        self.db_table_scroll.setWidgetResizable(True)
+        self.db_table_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.db_table_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.db_table_scroll.setWidget(self.db_table)
+        # 盯的是**视口**：面板宽度变化时先变的是视口，
+        # 滚动区域本身有时不产生 Resize 事件（切页签时就是这样）。
+        self.db_table_scroll.viewport().installEventFilter(self)
+        # 视口第一次拿到真实宽度往往发生在"窗口显示之后"，
+        # 而数据库页签通常不是当前页签 → 视口收不到 Show/Resize 事件，
+        # 列宽会一直停在"全是下限"（表格右边空一截，看着像少了一列）。
+        # 排一个 0 延时的事件，等界面摆好之后再算一次。
+        QTimer.singleShot(0, self._apply_db_column_widths)
+
+        layout.addWidget(self.db_table_scroll, 1)
 
         # --- 3. 复用定位按钮区 ---
         locate_layout = QHBoxLayout()
@@ -2326,3 +2327,121 @@ class UiBuildersMixin:
         self.db_table.itemClicked.connect(self._on_db_table_clicked)
 
         return tab
+
+    def _db_column_plan(self):
+        """算出 13 列的 (下限宽度, 舒适宽度, 是否受保护)
+
+        下限   = 表头文字实际像素宽 + 一点内边距（再窄表头就只剩「…」）；
+        舒适宽 = 下限与**典型单元格内容**宽度取大者
+                 （例如时间列要放得下 "2026-12-10 10:00:00"）；
+        受保护 = 面板变窄时**最后才压缩**的列（时间、MMSI），
+                 否则时间戳会被截成 "2026-12-10 10:…"，看不出是哪一刻。
+        """
+        header = self.db_table.horizontalHeader()
+        hfm = QFontMetrics(header.font())
+        fm = QFontMetrics(self.db_table.font())
+        # 各列典型取值（与 database_ops 里写进单元格的格式一致）
+        samples = [
+            "12345",                # 记录号
+            "视频",                 # 来源
+            "2026-12-10 10:00:00",  # 时间
+            "413567890",            # MMSI（船号）
+            "12.3456",              # 原始高度
+            "12.3456",              # 改正高度
+            "+1.2345",              # 改正量
+            "95.00%",               # 置信度
+            "1234.5",               # 距离
+            "12.0",                 # 焦距
+            "12.34",                # 水平角
+            "-3.21",                # 俯仰角
+            "20261210100000",       # 航迹
+        ]
+        # 受保护的列（索引）：时间、MMSI
+        protected = {2, 3}
+        floors, needs = [], []
+        for col in range(self.db_table.columnCount()):
+            head_text = self.db_table.horizontalHeaderItem(col).text()
+            need = max(hfm.horizontalAdvance(head_text) + scale_px(6),
+                       fm.horizontalAdvance(samples[col]) + scale_px(10))
+            floors.append(hfm.horizontalAdvance(head_text) + scale_px(6))
+            needs.append(need)
+        return floors, needs, protected
+
+    def _apply_db_column_widths(self):
+        """按表格可视宽度重新分配 13 列的宽度
+
+        受保护的列（时间、MMSI）先拿够自己的宽度，
+        剩下的宽度按"舒适宽 - 下限宽"的比例分给其余列，
+        分不到就压到下限（表头仍看得清，数值用省略号 + 悬停提示看全）。
+        连下限都放不下时保持下限，横向滚动条出现（只滚表格，不滚整页）。
+        """
+        scroll = getattr(self, 'db_table_scroll', None)
+        if scroll is None:
+            return
+        avail = scroll.viewport().width()
+        if avail <= 0:
+            return
+        floors, needs = self._db_col_min, self._db_col_ideal
+        protected = self._db_col_protected
+        widths = [0] * len(floors)
+        rest_idx = [i for i in range(len(floors)) if i not in protected]
+        prot_need = sum(needs[i] for i in protected)
+        if avail <= prot_need + sum(floors[i] for i in rest_idx):
+            # 极端窄屏：其余列全压到下限，受保护的两列分剩下的宽度
+            #
+            # 分法：先给两列各自的下限，剩余宽度按"还能长多少"的比例分，
+            # 这样**列宽之和正好等于可用宽度** ——
+            # 既不会超宽到必须出横向滚动条，也不会剩下十几像素的空隙。
+            widths = list(floors)
+            remain = avail - sum(floors[i] for i in rest_idx)
+            extra = max(0, remain - sum(floors[i] for i in protected))
+            grow = sum(needs[i] - floors[i] for i in protected)
+            if extra > 0 and grow > 0:
+                given = 0
+                for i in protected:
+                    add = int((needs[i] - floors[i]) * extra / grow)
+                    widths[i] += add
+                    given += add
+                # 取整丢掉的几像素补给最后一个受保护列
+                for i in sorted(protected, reverse=True):
+                    if extra - given <= 0:
+                        break
+                    widths[i] += 1
+                    given += 1
+            for i, w in enumerate(widths):
+                self.db_table.setColumnWidth(i, w)
+            return
+        rest_avail = avail - prot_need
+        rest_floor = sum(floors[i] for i in rest_idx)
+        rest_need = sum(needs[i] for i in rest_idx)
+        ratio = ((rest_avail - rest_floor) / (rest_need - rest_floor)
+                 if rest_need > rest_floor else 0.0)
+        for i in protected:
+            widths[i] = needs[i]
+        for i in rest_idx:
+            widths[i] = floors[i] + int((needs[i] - floors[i]) * ratio)
+        # 取整的零头、以及全部分到"舒适宽"之后的富余，都交给最后一列
+        # （相当于老式表格的"末列拉伸"）——
+        # 不然表格右边会空出一大块，看着像少了一列。
+        deficit = avail - sum(widths)
+        if deficit > 0 and widths:
+            widths[-1] += deficit
+        for i, w in enumerate(widths):
+            self.db_table.setColumnWidth(i, w)
+
+    def eventFilter(self, obj, event):
+        """表格视口尺寸变化时重算列宽
+
+        注意：本类是 mixin，MRO 里排在 ViewOpsMixin 前面，
+        所以必须把事件继续交给 super()，画布的全屏按钮定位才不会被顶掉。
+        """
+        scroll = getattr(self, 'db_table_scroll', None)
+        if scroll is not None and obj is scroll.viewport():
+            if event.type() in (QEvent.Resize, QEvent.Show):
+                if not getattr(self, '_db_applying_widths', False):
+                    self._db_applying_widths = True
+                    try:
+                        self._apply_db_column_widths()
+                    finally:
+                        self._db_applying_widths = False
+        return super().eventFilter(obj, event)

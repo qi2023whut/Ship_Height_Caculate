@@ -16,25 +16,24 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QFileDialog, QLineEdit, QGroupBox,
     QGridLayout, QScrollArea, QSplitter, QTextEdit,
-    QSizePolicy, QCheckBox, QComboBox, QTabWidget, QTabBar,
-    QProgressBar, QFrame, QButtonGroup, QSlider,
+    QSizePolicy, QCheckBox, QComboBox, QTabWidget,
+    QProgressBar, QFrame, QSlider,
     QTableWidget, QTableWidgetItem, QHeaderView, QDateTimeEdit,
     QAbstractItemView, QMessageBox, QDialog, QSpinBox,
 )
 from PyQt5.QtGui import (
-    QImage, QPixmap, QFont, QColor, QPalette, QDragEnterEvent, QDropEvent,
-    QFontDatabase, QFontMetrics, QIntValidator,
+    QImage, QPixmap, QFont, QColor, QDragEnterEvent, QDropEvent,
+    QFontMetrics, QIntValidator,
 )
 from PyQt5.QtCore import (Qt, QThread, pyqtSignal, QTimer, QDateTime, QDate,
-                         QTime, QMimeData)
+                         QTime)
 
 # 可排序的表格单元放在中立模块里（避免 panels_stats ↔ mixins 的循环导入）
 from ..table_items import SortableTableItem  # noqa: F401
 
 
-from Core.measurement.detector import ShipDetector  # type: ignore
 from Core.hardware.hardware_interface import (  # type: ignore
-    HardwareManager, HardwareType, get_hardware_manager,
+    HardwareType, get_hardware_manager,
 )
 from Core.database import DatabaseManager  # type: ignore
 from Core.tracking.types import TrackState  # type: ignore
@@ -43,10 +42,10 @@ from Core.utils.app_paths import (  # type: ignore
 )
 from Core.utils.timeparse import parse_timestamp_ms  # type: ignore
 from Core.distance.integrated_distance_calculator import (  # type: ignore
-    AISDataReader, CAMERA_LAT, CAMERA_LON, haversine,
+    AISDataReader,
 )
 
-from ..dialogs import (DragDropLabel, MMSIDistanceDialog, PiPDisplayLabel,
+from ..dialogs import (DragDropLabel, PiPDisplayLabel,
                       RoiCanvasLabel)
 from ..panels import (
     EnhancedDisplayPanel, ErrorCorrectionPanel, MeasurementHistoryPanel,

@@ -347,7 +347,6 @@ def _req5():
     #   明细1：原始高度 | 测量高度 | 平滑高度
     #   明细2：改正量 | 距离 | 水线方法 | 水线置信度
     # 第二十八轮起追加第四行：水线判据 | 透视偏差
-    import re
     sys.path.insert(0, os.path.join(ROOT, 'tools'))
     from card_format import card_rows, row_items, row_labels
 

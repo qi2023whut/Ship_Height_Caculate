@@ -78,7 +78,7 @@ def main() -> int:
     from Core.distance.integrated_distance_calculator import AISDataReader
     from Core.database import DatabaseManager, TrackStore
     from Core.alerting.config import BridgeAlertConfig
-    from Core.alerting.evaluator import evaluate, classify
+    from Core.alerting.evaluator import classify
     from Core.measurement import drawing as drawing_mod
 
     # ------------------------------------------------------------------

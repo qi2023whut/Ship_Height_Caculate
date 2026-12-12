@@ -31,13 +31,11 @@ from Core.measurement.detector import ShipDetector  # noqa: E402
 from UI.main_window import create_main_window  # noqa: E402
 from Core.database import DatabaseManager  # noqa: E402
 from Core.utils.app_paths import (apply_path_overrides, find_model_file,  # noqa: E402
-                                   migrate_legacy_user_data,
                                   get_bundle_root, list_model_files)
 from UI.prefs import AppPreferences
 from UI.progress_window import ProgressWindow
 from UI.style import enable_high_dpi_scaling
 from PyQt5.QtWidgets import QApplication
-from PyQt5.QtCore import Qt
 
 # 高 DPI 支持必须在 QApplication 创建**之前**开启，否则不生效。
 # 见 UI/style.py::enable_high_dpi_scaling 的说明。
@@ -118,14 +116,6 @@ def main():
     if model_path is None:
         progress_win.update_status(0, "错误：未找到模型文件！")
         return
-
-    # 1.5 用户数据搬家（旧版在 %APPDATA%\ShipHeight，新版在项目内 DataBase/user）
-    #
-    # 必须在读偏好**之前**做：preferences.json 就是被搬的那个文件。
-    try:
-        migrate_legacy_user_data()
-    except Exception as exc:
-        print(f"用户数据迁移失败（不影响启动）: {exc}")
 
     # 2. 初始化数据库
     #

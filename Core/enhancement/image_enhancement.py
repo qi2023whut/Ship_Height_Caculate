@@ -15,7 +15,7 @@
 """
 import cv2
 import numpy as np
-from typing import Dict, Optional, List
+from typing import Dict, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
 
@@ -32,13 +32,64 @@ class EnhancementMethod(Enum):
     SHARPEN = "sharpen"        # 锐化
 
 
+def calculate_quality_score(original: np.ndarray, enhanced: np.ndarray) -> float:
+    """计算增强质量评分（0~1）
+
+    模块级函数：结果对象要**懒算**这个分数，需要能脱离增强器调用。
+    """
+    orig_gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY) \
+        if len(original.shape) == 3 else original
+    enhanced_gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY) \
+        if len(enhanced.shape) == 3 else enhanced
+
+    orig_grad_x = cv2.Sobel(orig_gray, cv2.CV_64F, 1, 0, ksize=3)
+    orig_grad_y = cv2.Sobel(orig_gray, cv2.CV_64F, 0, 1, ksize=3)
+    enhanced_grad_x = cv2.Sobel(enhanced_gray, cv2.CV_64F, 1, 0, ksize=3)
+    enhanced_grad_y = cv2.Sobel(enhanced_gray, cv2.CV_64F, 0, 1, ksize=3)
+
+    grad_improvement = (np.mean(enhanced_grad_x ** 2 + enhanced_grad_y ** 2) /
+                        max(np.mean(orig_grad_x ** 2 + orig_grad_y ** 2), 1e-9))
+
+    orig_std = np.std(orig_gray)
+    enhanced_std = np.std(enhanced_gray)
+    contrast_improvement = enhanced_std / orig_std if orig_std > 0 else 1.0
+
+    mse = float(np.mean((enhanced_gray.astype(np.float64) -
+                         orig_gray.astype(np.float64)) ** 2))
+    fidelity = 0.0
+    if mse > 1e-9:
+        psnr = 20.0 * np.log10(255.0 / np.sqrt(mse))
+        fidelity = float(np.clip((psnr - 20.0) / 20.0, 0.0, 1.0))
+
+    detail = float(np.clip((grad_improvement - 0.5) / 1.0, 0.0, 1.0))
+    contrast_score = float(np.clip((contrast_improvement - 0.5) / 1.0, 0.0, 1.0))
+    score = 0.4 * fidelity + 0.4 * detail + 0.2 * contrast_score
+    return float(min(1.0, max(0.0, score)))
+
+
 @dataclass
 class EnhancementResult:
-    """增强结果数据类"""
+    """增强结果数据类
+
+    ``quality_score`` 改成**按需计算**：算它要在整幅图上跑 4 次 Sobel
+    （1080p 约 40~80 ms），而这个分数全仓库唯一的消费者是一行 print ——
+    以前每增强一帧就算一遍，纯属浪费。现在第一次读它时才真的算。
+    """
     enhanced_img: np.ndarray   # 增强后的图像
     method: str                # 使用的方法
     parameters: Dict           # 使用的参数
-    quality_score: float       # 质量评分
+    _quality_inputs: Optional[Tuple[np.ndarray, np.ndarray]] = None
+    _quality_score: Optional[float] = None
+
+    @property
+    def quality_score(self) -> float:
+        if self._quality_score is None:
+            if self._quality_inputs is None:
+                self._quality_score = 0.0
+            else:
+                original, enhanced = self._quality_inputs
+                self._quality_score = calculate_quality_score(original, enhanced)
+        return self._quality_score
 
 
 class ImageDehazer:
@@ -629,60 +680,14 @@ class ImageEnhancer:
 
         # ========== 图像增强代码结束 ==========
 
-        # 计算质量评分
-        quality_score = self._calculate_quality_score(img, processed)
-
+        # 质量评分**不在这里算**：算它要跑 4 次 Sobel（1080p 约 40~80 ms），
+        # 而结果对象里只有一行 print 会用到它 —— 改成读的时候再算。
         return EnhancementResult(
             enhanced_img=processed,
             method=str([m.value for m in methods]),
             parameters=parameters,
-            quality_score=quality_score
+            _quality_inputs=(img, processed),
         )
-
-    def _calculate_quality_score(self, original: np.ndarray, enhanced: np.ndarray) -> float:
-        """
-        计算增强质量评分
-
-        :param original: 原始图像
-        :param enhanced: 增强后图像
-        :return: 质量评分 (0-1)
-        """
-        # 1. 计算梯度信息（边缘保留）
-        orig_gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY) if len(original.shape) == 3 else original
-        enhanced_gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY) if len(enhanced.shape) == 3 else enhanced
-
-        orig_grad_x = cv2.Sobel(orig_gray, cv2.CV_64F, 1, 0, ksize=3)
-        orig_grad_y = cv2.Sobel(orig_gray, cv2.CV_64F, 0, 1, ksize=3)
-        enhanced_grad_x = cv2.Sobel(enhanced_gray, cv2.CV_64F, 1, 0, ksize=3)
-        enhanced_grad_y = cv2.Sobel(enhanced_gray, cv2.CV_64F, 0, 1, ksize=3)
-
-        grad_improvement = (np.mean(enhanced_grad_x**2 + enhanced_grad_y**2) /
-                           max(np.mean(orig_grad_x**2 + orig_grad_y**2), 1e-9))
-
-        # 2. 计算对比度改进
-        orig_std = np.std(orig_gray)
-        enhanced_std = np.std(enhanced_gray)
-        contrast_improvement = enhanced_std / orig_std if orig_std > 0 else 1.0
-
-        # 3. 保真度：增强图与原图的 PSNR（20 dB→0，40 dB→1）
-        #    去噪类增强会**降低**梯度能量，原先的
-        #    "score - 1 再归一化"公式因此恒为 0，评分形同虚设。
-        mse = float(np.mean((enhanced_gray.astype(np.float64) -
-                             orig_gray.astype(np.float64)) ** 2))
-        fidelity = 0.0
-        if mse > 1e-9:
-            psnr = 20.0 * np.log10(255.0 / np.sqrt(mse))
-            fidelity = float(np.clip((psnr - 20.0) / 20.0, 0.0, 1.0))
-
-        # 4. 细节保持/增强：梯度比 0.5→0、1.5→1
-        detail = float(np.clip((grad_improvement - 0.5) / 1.0, 0.0, 1.0))
-
-        # 5. 对比度项（防止过曝/欠曝）
-        contrast_score = float(np.clip((contrast_improvement - 0.5) / 1.0, 0.0, 1.0))
-
-        score = 0.4 * fidelity + 0.4 * detail + 0.2 * contrast_score
-
-        return float(min(1.0, max(0.0, score)))
 
     def auto_enhance(self, img: np.ndarray) -> EnhancementResult:
         """

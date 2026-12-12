@@ -425,12 +425,20 @@ class YoloSegBackend:
                 roi_edge = cv2.resize(roi_edge, (roi_mask.shape[1], roi_mask.shape[0]),
                                       interpolation=cv2.INTER_NEAREST)
 
-            # edge_weight=0：只做 SFT 平滑。
-            # 若把边缘图按概率直接融进来，整幅图上的**所有**边缘（海浪）
-            # 都会变成前景，那不是掩膜精化，而是往掩膜上贴噪点。
+            # edge_weight=0：只做 SFT 平滑。若把边缘图按概率直接融进来，
+            # 整幅图上的**所有**边缘（海浪）都会变成前景 —— 那不是掩膜精化，
+            # 而是往掩膜上贴噪点。
+            # gamma_sigma 3.0 → 2.0：联合双边滤波半径是 3σ（19×19=361 次
+            # 像素级加权，Python 循环），单船就要 100~300 ms；σ 收到 2.0
+            # （169 次）耗时减半，精化结果只差几个像素。
+            # use_direction=False：方向场只用于联合双边滤波的"沿轮廓平滑"，
+            # 而结果只走 "prob >= 0.5" 二值化 + 原掩膜 ±1 px 加法约束，
+            # 方向性不影响最终掩膜。改走高斯快路径后单次 28.0 → 1.8 ms，
+            # 真实视频 6 帧的测量结果逐条完全一致。
             prob = apply_sft_to_mask_probability(
                 roi_mask.astype(np.float32), roi_edge,
-                gamma_sigma=3.0, edge_weight=0.0, max_side=256)
+                gamma_sigma=2.0, edge_weight=0.0, max_side=256,
+                use_direction=False)
             refined = (prob >= 0.5).astype(np.uint8)
 
             band = cv2.dilate(roi_mask, np.ones((3, 3), np.uint8), iterations=1)

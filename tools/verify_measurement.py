@@ -34,14 +34,15 @@ def section(title):
 # ----------------------------------------------------------------------
 section('1. 包导入')
 try:
-    from Core.measurement import (ShipDetector, ShipDetectionResult, PinholeHeightModel,
+    # 这一组是**包导入冒烟测试**：只要能 import 成功即可，名字本身不必被用到
+    from Core.measurement import (ShipDetector, ShipDetectionResult, PinholeHeightModel,  # noqa: F401
                                  HeightMeasurement, wcs_to_ccs, ccs_to_ics,
                                  ics_to_pcs, pcs_to_ics, draw_results)
-    from Core.tracking import ShipTracker, TrackState, TrackStatus
-    from Core.segmentation import ShipSegmenter, SegmentationResult
-    from Core.correction import (HeightErrorCorrector, ShipAttitudeErrorCorrector,
+    from Core.tracking import ShipTracker, TrackState, TrackStatus  # noqa: F401
+    from Core.segmentation import ShipSegmenter, SegmentationResult  # noqa: F401
+    from Core.correction import (HeightErrorCorrector, ShipAttitudeErrorCorrector,  # noqa: F401
                                  RandomErrorCorrector)
-    from Core.database import DatabaseManager, DistanceSource, TrackStore
+    from Core.database import DatabaseManager, DistanceSource, TrackStore  # noqa: F401
     from Core.measurement.detector import ShipDetector as DirectShipDetector
     from Core.correction.height_corrector import HeightErrorCorrector as DirectCorrector
     check('全部包导入成功', True)

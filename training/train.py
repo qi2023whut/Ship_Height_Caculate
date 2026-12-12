@@ -99,7 +99,8 @@ def check_dependencies() -> list[str]:
     if missing:
         print("[错误] 缺少训练必需的依赖: " + ", ".join(missing))
         print("       请先执行: pip install -r requirements/requirements-train.txt")
-        print("       （注：ultralytics 不需要 pip 安装，仓库里已内置源码）")
+        print("       （注：ultralytics 仓库不内置源码，pip 安装即可；"
+              "若想用本地源码副本，可自行下载解压到项目根的 ultralytics-8.3.163/）")
     return missing
 
 
@@ -228,8 +229,9 @@ def main() -> int:
     if check_dependencies():
         return 1
 
-    # 让 import ultralytics 用的是仓库里的源码，不需要 pip 安装 ultralytics
-    if str(CLONE_DIR) not in sys.path:
+    # 若项目根下有 ultralytics 源码副本（ultralytics-8.3.163/），优先用它；
+    # 没有则用 pip 安装的同名包。仓库本身不收录该副本。
+    if CLONE_DIR.is_dir() and str(CLONE_DIR) not in sys.path:
         sys.path.insert(0, str(CLONE_DIR))
     from ultralytics import YOLO  # noqa: E402  (必须在补完 sys.path 之后导入)
 

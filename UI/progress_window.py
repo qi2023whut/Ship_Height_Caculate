@@ -1,8 +1,8 @@
 import os
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QProgressBar, QGraphicsDropShadowEffect
 
-from PyQt5.QtCore import Qt, QSize
-from PyQt5.QtGui import QFont, QColor, QPalette
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QFont, QColor
 
 from UI.style import DARK, FONT_STACK, get_effective_scale, scale_px
 

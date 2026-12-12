@@ -7,7 +7,7 @@
 再由轮廓重新定位上边缘（up）和下边缘（down），
 得到 Δh_up 和 Δh_down，合起来就是边缘误差 Δh_edge。
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional, Tuple
 
 import numpy as np

@@ -18,7 +18,6 @@
 用法：
     D:/Anaconda_XQQ/envs/ship/python.exe tools/verify_round30_acceptance.py
 """
-import inspect
 import io
 import os
 import sys

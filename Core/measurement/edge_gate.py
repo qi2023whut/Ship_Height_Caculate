@@ -2,36 +2,22 @@
 """
 逐航迹的边缘/像素高度时序稳定性闸门（第二十六轮新增）
 
-背景
-----
-第二十六轮的三组对照实验暴露出同一个结构性问题：
+背景：第二十六轮三组对照实验暴露的是同一个结构性问题 ——
+**逐帧独立的下边缘取值**：每帧都从"光流水线 / 密度塌陷 / 分割掩膜"里
+挑一个当帧最优值，这些判据在水面反光、浪花遮挡时帧与帧之间能差出十几像素，
+等价于在时序曲线上叠加了一个高频噪声源。
 
-    A 组（水线检测 + 光流法）  → 改正后曲线毛刺密集、上下剧烈震荡
-    B 组（不启用水线检测）    → 曲线平滑，但偶发"高度直接归零、像素值突变"
-    C 组（水线检测 + 基础边缘）→ 仍有明显向下尖刺跳变
+做法：对**每条航迹**维护"最近若干帧被采信过的值"的历史，
+用"中位数 + MAD"给出稳健容差：容差 = max(绝对容差, k · 1.4826 · MAD)
 
-根因不在"某个算法的精度"，而在于**逐帧独立的下边缘取值**：
-每一帧都从"光流水线 / 密度塌陷 / 分割掩膜"里挑一个当帧最优值，
-而这些判据在水面反光、浪花遮挡时**帧与帧之间可以差出十几像素**。
-这种逐帧独立的极值选择，等价于在时序曲线上叠加了一个高频噪声源，
-再叠加 1/cosθ 的姿态抖动，最终就是"A 组最毛刺"。
-
-闸门的做法
-----------
-对**每条航迹**维护一条"最近若干帧被采信过的值"的历史，
-用"中位数 + MAD"给出稳健容差：
-
-    容差 = max(绝对容差, k · 1.4826 · MAD)
-
-- 候选值与历史中位数的偏差在容差内 → **采信**，写进历史；
+- 偏差在容差内 → **采信**，写进历史；
 - 超出容差 → **判为离群**，换下一个候选（下边缘：分割底 → 检测框底）；
 - 所有候选都离群 → **保持上一次采信的值**（而不是让曲线跳过去）。
 
-这样"单帧失效"（B 组症状）与"逐帧抖动"（A/C 组症状）都被压在同一个机制里：
 **宁可短暂沿用上一次的稳定值，也不让高度序列出现毛刺**。
 """
 from collections import deque
-from typing import Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Deque, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -55,20 +41,6 @@ class GateDecision:
         self.tolerance = tolerance
         self.accepted_source = accepted_source or source
 
-    def as_dict(self) -> Dict:
-        return {
-            'value': self.value,
-            'source': self.source,
-            'held': self.held,
-            'reason': self.reason,
-            'deviation': self.deviation,
-            'tolerance': self.tolerance,
-            'accepted_source': self.accepted_source,
-        }
-
-    def __repr__(self) -> str:  # pragma: no cover - 调试用
-        return (f'GateDecision(value={self.value:.1f}, source={self.source!r}, '
-                f'held={self.held}, reason={self.reason!r})')
 
 
 class EdgeStabilityGate:

@@ -27,7 +27,7 @@ from PyQt5.QtWidgets import (QApplication, QLabel, QPushButton,  # noqa: E402
                              QCheckBox, QGroupBox, QRadioButton,
                              QComboBox, QTabWidget, QTableWidget,
                              QAbstractItemView, QWidget, QScrollArea,
-                             QStackedWidget, QLayout)
+                             QStackedWidget)
 
 from UI.style import enable_high_dpi_scaling  # noqa: E402
 

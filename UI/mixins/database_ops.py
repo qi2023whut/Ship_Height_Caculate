@@ -264,6 +264,14 @@ class DatabaseOpsMixin:
             # 填完再打开排序：填表过程中开启排序会打乱行序
             self.db_table.setSortingEnabled(True)
 
+            # 列宽自适应后，个别列的数字会被省略号截断，
+            # 悬停单元格就能看到完整内容。
+            for r in range(self.db_table.rowCount()):
+                for c in range(self.db_table.columnCount()):
+                    cell = self.db_table.item(r, c)
+                    if cell is not None:
+                        cell.setToolTip(cell.text())
+
             self._update_db_summary(results)
             self._refresh_db_track_list()
             self.status_label.setText(f"查询完成，共找到 {len(results)} 条记录")

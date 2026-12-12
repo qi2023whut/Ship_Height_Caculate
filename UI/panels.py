@@ -74,7 +74,6 @@ class ErrorCorrectionPanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.error_details = {}
         self.init_ui()
 
     def init_ui(self):
@@ -317,7 +316,11 @@ class ErrorCorrectionPanel(QWidget):
 
                 html += "</div>"
 
-        self.error_text.setHtml(html)
+        # 内容没变就不重设：setHtml 会让 Qt 重新解析整段富文本并重排版，
+        # 而这个面板在视频模式下是**逐帧**刷新的。
+        if getattr(self, '_last_error_html', None) != html:
+            self._last_error_html = html
+            self.error_text.setHtml(html)
 
 
 class MeasurementHistoryPanel(QWidget):
@@ -326,7 +329,22 @@ class MeasurementHistoryPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.history = []
+        # CSV 文件句柄（常驻复用，见 _append_to_file）
+        self._csv_handle = None
+        self._csv_handle_path = None
         self.init_ui()
+
+    def closeEvent(self, event):
+        """关面板时把常驻的 CSV 句柄关掉"""
+        handle = getattr(self, '_csv_handle', None)
+        if handle is not None and not handle.closed:
+            try:
+                handle.flush()
+                handle.close()
+            except Exception:
+                pass
+        self._csv_handle = None
+        super().closeEvent(event)
 
     def init_ui(self):
         layout = QVBoxLayout(self)
@@ -371,54 +389,64 @@ class MeasurementHistoryPanel(QWidget):
         self.update_display()
 
     def _append_to_file(self, record: Dict):
-        """将测量记录追加到CSV文件"""
+        """将测量记录追加到CSV文件
+
+        文件句柄**常驻**（按天切换），不再每条记录 open/close 一次。
+        Windows 上一次 open+close（含 flush/fsync）约 1~5 ms，
+        而测量记录是逐帧逐船写的 —— 每帧一次 open/close 属于纯浪费。
+        """
         try:
             # 创建日志文件夹
             log_dir = get_logs_dir()
-            print(f"[CSV保存] 日志目录: {log_dir}")
 
             # 生成文件名（按日期）
             from datetime import datetime
             date_str = datetime.now().strftime("%Y%m%d")
             csv_file = os.path.join(log_dir, f"measurements_{date_str}.csv")
-            print(f"[CSV保存] 文件路径: {csv_file}")
 
-            # 检查文件是否存在（用于决定是否写入表头）
-            file_exists = os.path.exists(csv_file)
-            print(f"[CSV保存] 文件已存在: {file_exists}")
-
-            # 使用utf-8-sig编码，让Excel正确识别中文（带BOM）
-            with open(csv_file, 'a', encoding='utf-8-sig', newline='') as f:
+            # 复用句柄：同一天且句柄仍然可用时直接接着写
+            handle = getattr(self, '_csv_handle', None)
+            handle_path = getattr(self, '_csv_handle_path', None)
+            if handle is None or handle_path != csv_file or handle.closed:
+                if handle is not None and not handle.closed:
+                    try:
+                        handle.close()
+                    except Exception:
+                        pass
+                file_exists = os.path.exists(csv_file)
+                handle = open(csv_file, 'a', encoding='utf-8-sig', newline='')
+                self._csv_handle = handle
+                self._csv_handle_path = csv_file
                 # 如果文件不存在，写入表头
                 if not file_exists:
-                    f.write("时间,船舶编号,原始高度(m),改正后高度(m),改正量(m),置信度,激光距离(m),焦距(mm),视场角(度),云台水平角(度),云台俯仰角(度)\n")
+                    handle.write("时间,船舶编号,原始高度(m),改正后高度(m),改正量(m),置信度,激光距离(m),焦距(mm),视场角(度),云台水平角(度),云台俯仰角(度)\n")
+                    handle.flush()
 
-                # 写入每艘船舶的记录
-                ships = record.get('ships_info', [])
-                params = record.get('params', {})
+            f = handle
+            # 写入每艘船舶的记录
+            ships = record.get('ships_info', [])
+            params = record.get('params', {})
 
-                if ships:
-                    for i, ship in enumerate(ships):
-                        raw_height = _num(getattr(ship, 'raw_height', None))
-                        corrected_height = _num(getattr(ship, 'height', None))
-                        if raw_height <= 0:
-                            raw_height = corrected_height
-                        # 计算改正量：改正后高度 - 原始高度
-                        correction_amount = corrected_height - raw_height
-                        confidence = _num(getattr(ship, 'confidence', None))
-                        used_distance = _num(getattr(ship, 'used_distance', None),
-                                             _num(params.get('laser_distance'), 0.0))
+            if ships:
+                for i, ship in enumerate(ships):
+                    raw_height = _num(getattr(ship, 'raw_height', None))
+                    corrected_height = _num(getattr(ship, 'height', None))
+                    if raw_height <= 0:
+                        raw_height = corrected_height
+                    # 计算改正量：改正后高度 - 原始高度
+                    correction_amount = corrected_height - raw_height
+                    confidence = _num(getattr(ship, 'confidence', None))
+                    used_distance = _num(getattr(ship, 'used_distance', None),
+                                         _num(params.get('laser_distance'), 0.0))
 
-                        f.write(f"{record['full_timestamp']},{i+1},{raw_height:.4f},{corrected_height:.4f},{correction_amount:+.4f},"
-                                f"{confidence:.2%},{used_distance:.1f},"
-                                f"{_num(params.get('f_mm')):.1f},{_num(params.get('fov_w_deg')):.2f},"
-                                f"{_num(params.get('pan_deg')):.2f},{_num(params.get('tilt_deg')):.2f}\n")
-                        print(f"[CSV保存] 写入船舶记录: {i+1}")
-                else:
-                    # 未检测到船舶
-                    f.write(f"{record['full_timestamp']},无船舶检测,—,—,—,—,—,—,—,—,—\n")
-                    print(f"[CSV保存] 写入无船舶记录")
-            print(f"[CSV保存] 完成")
+                    f.write(f"{record['full_timestamp']},{i+1},{raw_height:.4f},{corrected_height:.4f},{correction_amount:+.4f},"
+                            f"{confidence:.2%},{used_distance:.1f},"
+                            f"{_num(params.get('f_mm')):.1f},{_num(params.get('fov_w_deg')):.2f},"
+                            f"{_num(params.get('pan_deg')):.2f},{_num(params.get('tilt_deg')):.2f}\n")
+            else:
+                # 未检测到船舶
+                f.write(f"{record['full_timestamp']},无船舶检测,—,—,—,—,—,—,—,—,—\n")
+            f.flush()
         except Exception as e:
             import traceback
             print(f"记录保存失败: {e}")

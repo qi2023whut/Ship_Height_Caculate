@@ -9,21 +9,15 @@
        （兜底走"先检测后按需识别"，整图不再 2 倍放大）
     4. 把文本交给 OSDParamParser 解析成结构化参数
 
-性能设计要点（相对旧实现的改动）
---------------------------------
-1. **分级预处理**：旧实现对所有输入统一 2 倍放大，整幅 1920x1080 图会被
-   放大成 3840x2160 再送去检测+识别，这是最慢的一步。现在按输入尺寸自适应：
-   小 ROI 放大 2 倍、中等放大 1.5 倍、大图反而下采样到最长边 1280。
-   倍率决策抽在 :meth:`ImageParamRecognizer._preprocess_scale_for` 里，便于单测。
-2. **三路 ROI 并行**：ONNX Runtime 推理会释放 GIL，因此三个 ROI 用
-   ``ThreadPoolExecutor``（最多 3 个 worker）并行跑；结果按 ``ROI_REGIONS``
-   的固定顺序回收，不受线程完成顺序影响；单个 ROI 抛异常只影响它自己。
-3. **整图兜底降级**：兜底不再 2 倍放大，并改成"先检测后按需识别"，
-   整图一个文本框都没有时直接跳过整幅图的文字识别。
-4. **结果缓存**：按图像内容哈希做有界 LRU 缓存（容量 64），
-   同一帧/同一张图重复识别时不再重算。
-5. **可观测性**：:attr:`ImageParamRecognizer.last_timing` 记录最近一次识别的
-   分段耗时，便于定位到底慢在哪一步。
+相对旧实现的性能改动：
+1. **分级预处理**：按输入尺寸自适应倍率（小 ROI 放大 2 倍、中等 1.5 倍、
+   大图下采样到最长边 1280），倍率决策见 :meth:`_preprocess_scale_for`。
+2. **三路 ROI 并行**：ONNX Runtime 推理释放 GIL，用 ``ThreadPoolExecutor``
+   （最多 3 个 worker）并行；结果按 ``ROI_REGIONS`` 固定顺序回收，
+   单个 ROI 抛异常只影响它自己。
+3. **整图兜底降级**：不再 2 倍放大，改成"先检测后按需识别"。
+4. **结果缓存**：按图像内容哈希做有界 LRU 缓存（容量 64）。
+5. **可观测性**：:attr:`last_timing` 记录最近一次识别的分段耗时。
 """
 from __future__ import annotations
 
@@ -43,7 +37,6 @@ import numpy as np
 from ..utils.app_paths import get_logs_dir
 from .backend import OCREngine
 from .parser import OSDParamParser
-from .paths import get_ocr_model_dirs
 from .types import PARAM_KEYS, ImageParamRecognitionResult, OCRTextItem
 
 #: 固定 ROI 名称与归一化坐标 (x1, y1, x2, y2)
@@ -161,10 +154,19 @@ class ImageParamRecognizer:
 
     def __init__(self, backend: str = "auto", model_root: Optional[str] = None,
                  use_fixed_roi: bool = True, enable_preprocess: bool = True,
-                 debug: bool = False):
+                 debug: bool = False, enable_full_fallback: bool = True,
+                 fallback_max_side: int = 1280):
         self.use_fixed_roi = use_fixed_roi
         self.enable_preprocess = enable_preprocess
         self.debug = debug
+
+        #: 是否允许"整图兜底"（ROI 没识别出东西时再扫一遍全图）
+        self.enable_full_fallback = enable_full_fallback
+
+        #: 整图兜底时把图缩到最长边不超过该值再检测。
+        #: OSD 文字在画面里很大，缩到 1280 仍能检出，
+        #: 但检测耗时与像素数成正比 —— 实测 1080p 兜底要 ~2.9 s，缩后 ~0.4 s。
+        self.fallback_max_side = int(fallback_max_side)
 
         self.parser = OSDParamParser()
         self.engine = OCREngine(backend=backend, model_root=model_root, debug=debug)
@@ -313,11 +315,31 @@ class ImageParamRecognizer:
             return result
 
         fallback_ms = 0.0
-        if found_core < 2:
+        # 整图兜底：ROI 没凑齐 2 个核心参数时，再扫一遍全图。
+        #
+        # 触发条件保持原样（found_core < 2）—— 不能收得更紧：
+        # 热像 OSD 的时间字段有时能读出字（"00:0"）却解析不出任何参数，
+        # 这时仍然需要靠整图扫描才能把焦距/距离找回来。
+        #
+        # 真正让整图兜底不再拖慢整条链路的，是**识别阈值修复**：
+        # 阈值之前是失效的死参数（实际按 RapidOCR 默认 0.5 过滤），
+        # 热像 OSD 文字全部被丢在门外 → found_core 恒为 0 → 每帧都触发兜底。
+        # 阈值修好之后 ROI 直接解析出 4 个核心参数，兜底自然不再触发。
+        if self.enable_full_fallback and found_core < 2:
             t0 = time.perf_counter()
             # 整图兜底：不再 2 倍放大（按分级预处理规则，大图会下采样到 1280），
             # 并且改成"先检测后按需识别"——整图没文本框就不跑整幅图的文字识别。
             processed_full = self.preprocess_for_ocr(img) if self.enable_preprocess else img.copy()
+            # 再按 fallback_max_side 兜一次底：整图扫描的耗时与像素数成正比，
+            # 而 OSD 文字在画面里很大，缩到 1280 仍能检出。
+            if self.fallback_max_side > 0:
+                fh, fw = processed_full.shape[:2]
+                fl = max(fh, fw)
+                if fl > self.fallback_max_side:
+                    sc = self.fallback_max_side / float(fl)
+                    processed_full = cv2.resize(
+                        processed_full, (int(fw * sc), int(fh * sc)),
+                        interpolation=cv2.INTER_AREA)
             n_boxes, full_items = self.engine.recognize_detect_first(processed_full)
             fallback_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -327,6 +349,8 @@ class ImageParamRecognizer:
                 all_text_items.extend(full_items)
             if n_boxes == 0:
                 print("[OCR DEBUG] 整图未检测到文本框，跳过整图兜底识别")
+        elif found_core < 2 and not self.enable_full_fallback:
+            print("[OCR DEBUG] 整图兜底已关闭，跳过")
 
         result.raw_texts = all_text_items
         result.backend = self.engine.actual_backend.value

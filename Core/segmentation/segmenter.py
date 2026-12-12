@@ -4,31 +4,25 @@
 
 把交底书步骤 F1 的完整链路串起来：
 
-    检测框
-       │
-       ├─► HED 边缘先验 ──────────────┐
-       │                              │
-       ├─► YOLO11-seg（主路径）────────┤  （无权重时跳过）
-       │        │                     │
-       │        ▼                     ▼
-       │   逐像素掩膜 ──► SFT 调制 ──► 边缘融合
-       │                              ▲
-       └─► GrabCut 经典路径 ──────────┘  （**最后兜底**）
-                                      │
-                                      ▼
-                          轮廓提取 ──► 上/下边缘精化
-                                      │
-                                      ▼
-                          Δh_up / Δh_down → Δh_edge
+    检测框 ─┬─► HED 边缘先验 ──────────────┐
+            ├─► YOLO11-seg（主路径）────────┤  （无权重时跳过）
+            │        └► 逐像素掩膜 ─► SFT 调制 ─► 边缘融合
+            └─► GrabCut 经典路径 ──────────┘  （**最后兜底**）
+                                    │
+                                    ▼
+                        轮廓提取 ──► 上/下边缘精化
+                                    │
+                                    ▼
+                        Δh_up / Δh_down → Δh_edge
 
-主路径说明：
-仓库里已有 ``models/yolo11n-seg.pt``（COCO 预训练，类别 8 = 'boat'），
-它给出的逐像素掩膜精度远高于 GrabCut，因此**默认走 YOLO 分割**，
-GrabCut 只在 YOLO 与其它方法都失败时才启用（并记录耗时）。
+主路径：仓库里已有 ``models/yolo11n-seg.pt``（COCO 预训练，类别 8 = 'boat'），
+逐像素掩膜精度远高于 GrabCut，因此**默认走 YOLO 分割**，
+GrabCut 只在其它方法都失败时才启用（并记录耗时）。
 
 本模块保证：任何输入都不会抛异常，最差情况返回空结果。
 """
 import time
+import weakref
 from typing import List, Optional, Sequence, Tuple
 
 import cv2
@@ -101,6 +95,10 @@ class ShipSegmenter:
         self.GRABCUT_MAX_PIXELS = 160_000
 
         self._hed = HEDEdgeDetector(model_path=hed_model, device=device)
+        # 边缘先验按帧缓存（见 :meth:`_edge_prior`）
+        self._edge_cache_key = None
+        self._edge_cache = None
+        self._edge_cache_ref = None
         self._sft = SpatialFeatureTransform()
         self._mask_rcnn = MaskRCNNSegmenter(
             model_path=mask_model,
@@ -171,6 +169,49 @@ class ShipSegmenter:
         return result
 
     # ------------------------------------------------------------------
+    def _edge_prior(self, image: np.ndarray) -> np.ndarray:
+        """
+        取边缘先验图，**同一帧内只算一次**
+
+        以前每条船都要跑一次全帧边缘检测（Canny + Scharr，无 HED 权重时
+        就是这条路），一次 60~100 ms；一帧 3 条船就是 300 ms，
+        而边缘图对整帧**是同一个东西**，重复算纯属浪费。
+
+        缓存键 = (对象 id, 形状, 抽样指纹)：
+        * 对象 id + 形状：换了图就一定重算；
+        * 抽样指纹：同一个缓冲区被复用成下一帧时，内容变了也能重算
+          （抽 1/32 网格的几 KB，代价 ~0.05 ms，可以忽略）。
+        """
+        try:
+            sample = image[::32, ::32]
+            fingerprint = hash((sample.shape, sample.tobytes()))
+            key = (id(image), image.shape, fingerprint)
+        except Exception:
+            key = None
+
+        # 再用弱引用确认"还是同一块内存"：只靠 id 的话，
+        # 原图被回收后 id 会被下一张图复用，可能误命中缓存。
+        same_obj = False
+        try:
+            same_obj = (self._edge_cache_ref is not None
+                        and self._edge_cache_ref() is image)
+        except Exception:
+            same_obj = False
+
+        if key is not None and same_obj and self._edge_cache_key == key:
+            return self._edge_cache
+
+        edges = self._hed.detect(image).edges
+        if key is not None:
+            self._edge_cache_key = key
+            self._edge_cache = edges
+            try:
+                self._edge_cache_ref = weakref.ref(image)
+            except TypeError:
+                self._edge_cache_ref = None
+        return edges
+
+    # ------------------------------------------------------------------
     def _segment_impl(self, image, bbox,
                       edge_roi_expand_px: Optional[int] = None,
                       edge_roi_bands: Optional[Sequence[str]] = None
@@ -187,7 +228,7 @@ class ShipSegmenter:
         clipped = (x1, y1, x2, y2)
 
         # 1. 边缘先验（HED 无权重时自动退化为 Canny）
-        edges = self._hed.detect(image).edges
+        edges = self._edge_prior(image)
 
         # 2. 神经网络路径（YOLO11-seg，主路径）
         mask: Optional[np.ndarray] = None
@@ -709,22 +750,15 @@ class ShipSegmenter:
 
         # ── 确定前景（GC_FGD）的种子怎么选 ──
         #
-        # 这里曾经把"框内缩 25% 的一整块"直接标成**确定前景**。问题很严重：
+        # GrabCut 的前景高斯模型是用 GC_FGD 像素的**颜色**初始化并迭代更新的，
+        # 而 GC_FGD 的像素**永远不会被重新分类**。这里曾经把"框内缩 25% 的
+        # 一整块"直接标成确定前景，只要那块区域混进背景像素（框偏上时框内
+        # 上部是水面），背景颜色就进了前景模型 → 整幅 ROI 的背景都被判成
+        # 前景（实测掩膜覆盖 99% 的 ROI，上下边缘跑到 y=86 / y=234）。
         #
-        #   GrabCut 的前景高斯模型是用 GC_FGD 像素的**颜色**初始化并迭代更新的，
-        #   而 GC_FGD 的像素**永远不会被重新分类**。
-        #   只要这块区域里混进了背景像素（例如检测框偏上、框内上部是水面），
-        #   背景颜色就进了前景模型 → 整幅 ROI 的背景都被判成前景。
-        #
-        # 实测（合成图：船体灰、背景黑，框 (140,110)-(290,210)）：
-        #   掩膜覆盖了 **99% 的 ROI**，每一行宽度都是 200（= ROI 全宽），
-        #   上下边缘跑到 y=86 / y=234，而真实船体只有 y=120~200。
-        #
-        # 正确做法（GrabCut 原始矩形模式的精神）：
-        #   · 框内 = 可能前景(PR_FGD)，框外 = 可能背景(PR_BGD)；
-        #   · 只把**确实属于船体**的一小部分像素标成确定前景(GC_FGD)，
-        #     而且要靠"与背景环的颜色差异"选出来，而不是靠位置去猜。
-        # 这样前景模型是干净的，框内的背景像素在迭代中会被正确地重新分类。
+        # 正确做法（GrabCut 原始矩形模式的精神）：框内 = 可能前景(PR_FGD)，
+        # 框外 = 可能背景(PR_BGD)；只把**确实属于船体**的一小部分像素标成
+        # 确定前景(GC_FGD)，靠"与背景环的颜色差异"选出来，而不是靠位置去猜。
         ring = np.ones((sh, sw), dtype=bool)
         ring[sy1:sy2, sx1:sx2] = False
         ring_px = roi_small[ring].reshape(-1, 3)

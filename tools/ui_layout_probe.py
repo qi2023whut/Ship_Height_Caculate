@@ -13,7 +13,6 @@ import sys
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt5.QtCore import Qt  # noqa: E402
 from PyQt5.QtWidgets import QApplication  # noqa: E402
 
 from UI.style import enable_high_dpi_scaling  # noqa: E402
@@ -117,7 +116,7 @@ print('\n[主窗口控件树]')
 dump(win, 0, 3)
 
 # ── 6. 所有选项卡/标签页的真实位置 ────────────────────────────
-from PyQt5.QtWidgets import QTabWidget, QTabBar, QScrollArea, QLabel  # noqa: E402
+from PyQt5.QtWidgets import QTabWidget, QTabBar, QScrollArea  # noqa: E402
 
 print('\n[所有 QTabWidget / QTabBar]')
 for tb in win.findChildren(QTabWidget):

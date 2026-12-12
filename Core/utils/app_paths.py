@@ -8,15 +8,13 @@
 * **只读资源在哪**（打包态＝PyInstaller 解包目录 ``sys._MEIPASS``）；
 * **用户可写数据在哪**（项目内 ``DataBase/`` 目录）。
 
-用户数据（偏好设置、预警配置）原先落在 ``%APPDATA%/ShipHeight``（C 盘），
-与"其它路径都跟项目走"的约定不一致，现已改为 ``DataBase/user/``，
-旧位置由 :func:`migrate_legacy_user_data` 一次性搬迁。
+用户数据（偏好设置、预警配置）统一落在项目内的 ``DataBase/user/``，
+不写到 C 盘，也不再做旧目录搬迁（新装机器上不存在旧目录）。
 
 放在 ``Core/utils/`` 下而不是 ``Core/`` 根目录，是为了和算法子包分开——
 这里只有路径/文件相关的通用逻辑，不含任何测量算法。
 """
 import os
-import shutil
 import sys
 from typing import Optional
 
@@ -38,13 +36,9 @@ DEFAULT_STORAGE_DIRNAME = "DataBase"
 # 运行时路径覆盖（设置页可改）
 # ---------------------------------------------------------------------------
 #
-# 交付给企业时，"数据存在哪儿"必须是**可配置**的：
-# 有的客户要求数据库放在 D 盘而不是系统盘，有的甲方要求日志单独归档。
-# 这些路径原先是写死的常量，改一处就得改代码 —— 这里改成"默认值 + 可覆盖"：
-#
-#   * 默认值仍然是 %APPDATA%/ShipHeight 下的固定位置（开箱即用）；
-#   * 设置页改过之后写入 preferences.json，启动时由 :func:`apply_path_overrides`
-#     灌回来，之后所有取路径的地方都跟着变。
+# 交付给企业时"数据存在哪儿"必须**可配置**：默认值是项目内 ``DataBase/``
+# 下的固定位置（开箱即用）；设置页改过之后写入 preferences.json，
+# 启动时由 :func:`apply_path_overrides` 灌回来，之后所有取路径的地方都跟着变。
 #
 # 注意：**用户数据根目录本身不覆盖** —— preferences.json 就放在那里，
 # 覆盖它会导致"设置改了之后找不到自己的设置"。
@@ -105,17 +99,6 @@ def get_resource_root() -> str:
     return get_bundle_root()
 
 
-def get_legacy_user_data_root() -> str:
-    """**旧版**用户数据目录（``%APPDATA%/ShipHeight``）
-
-    只给一次性迁移用：新版本不再往这里写。
-    """
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        return os.path.join(appdata, APP_NAME)
-    return os.path.join(os.path.expanduser("~"), f".{APP_NAME}")
-
-
 def get_user_data_root() -> str:
     """
     用户数据目录 —— ``<项目根>/DataBase/user``
@@ -124,66 +107,13 @@ def get_user_data_root() -> str:
     * 打包态：``<exe 同级>/DataBase/user/``
 
     交付需求"用户数据不默认保存在 C 盘，放在项目中，与其他路径一致"：
-    以前落在 ``%APPDATA%/ShipHeight``（C 盘），和数据库 / 日志 / 导出
-    这些项目内路径不一致 —— 换机器要单独拷一个隐藏目录。
-    现在统一挂在项目内的 ``DataBase/user/`` 下。
+    用户数据统一挂在项目内的 ``DataBase/user/`` 下。
 
     这个目录**不参与** :data:`_PATH_OVERRIDES` 覆盖：覆盖它会导致
     "设置改了之后找不到自己的设置"。可以覆盖的仍然只有
     ``db_path`` / ``logs_dir`` / ``export_dir`` 三项。
     """
     return ensure_dir(os.path.join(get_storage_root(), "user"))
-
-
-def migrate_legacy_user_data() -> list:
-    """
-    把旧版 ``%APPDATA%/ShipHeight`` 下的用户数据搬进项目内
-
-    只搬**文件**（``preferences.json`` / ``bridge_alert_config.json`` 等），
-    目标位置已有同名文件时**不覆盖**（用户改过的新文件优先）。
-    旧目录搬空后会被删掉。
-
-    :return: 被搬走的文件名列表（没搬成时为空）
-    """
-    legacy = get_legacy_user_data_root()
-    if not legacy or not os.path.isdir(legacy):
-        return []
-    try:
-        if os.path.normcase(os.path.abspath(legacy)) == os.path.normcase(
-                os.path.abspath(get_user_data_root())):
-            return []
-    except Exception:
-        pass
-
-    moved = []
-    target_dir = get_user_data_root()
-    try:
-        entries = [n for n in os.listdir(legacy)
-                   if os.path.isfile(os.path.join(legacy, n))]
-    except OSError:
-        return []
-
-    for name in entries:
-        src = os.path.join(legacy, name)
-        dst = os.path.join(target_dir, name)
-        if os.path.exists(dst):
-            continue
-        try:
-            shutil.copy2(src, dst)
-            moved.append(name)
-        except OSError as exc:
-            print(f"[路径] 迁移用户数据失败 {name}: {exc}")
-
-    # 搬空了就把旧目录清掉，避免下次启动又来搬一遍
-    if moved:
-        try:
-            if not os.listdir(legacy):
-                shutil.rmtree(legacy, ignore_errors=True)
-        except OSError:
-            pass
-        print(f"[路径] 用户数据已从 {legacy} 搬到 {target_dir}"
-              f"（{len(moved)} 个文件）")
-    return moved
 
 
 def ensure_dir(path: str) -> str:

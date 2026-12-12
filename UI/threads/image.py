@@ -6,7 +6,6 @@
 - 阶段1：只跑 OCR，极速（~1s），立即 emit params_only 信号通知UI更新拍摄时间
 - 阶段2：跑 YOLO 船只检测，emit params_ready 信号附带标注图
 """
-import cv2
 from PyQt5.QtCore import QThread, pyqtSignal
 
 

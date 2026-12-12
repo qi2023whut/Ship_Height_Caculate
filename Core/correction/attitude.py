@@ -11,19 +11,15 @@
     P_world = K^(-1) |R t| P_pixel
     H = K · (R − t·nᵀ) · K^(-1)          （Hartley & Zisserman, 3.3.2）
 
-两条建立参考帧的路径
---------------------
-* **视频模式**：船舶开向桥体、距离由远及近 → 自动缓存**第一个距离 > 3 km 的帧**
+建立参考帧的两条路径：
+* **视频模式**：开向桥体、距离由远及近 → 自动缓存**第一个距离 > 3 km 的帧**
   并锁定，之后不再被更近的帧替换（见 :meth:`add_candidate_frame`）。
-* **图片模式**：没有视频流，等不到远景帧 → 由用户手动指定参考图
-  （见 :meth:`set_reference_image`），参考图与待测图并排显示并标出匹配点。
+* **图片模式**：没有视频流 → 由用户手动指定参考图（见 :meth:`set_reference_image`），
+  参考图与待测图并排显示并标出匹配点。
 
 没有参考图时**不做姿态改正**（改正量恒为 0），界面显示"⊘ 未进行（无参考图片）"。
-
-本模块是对原有实现的**重写**：原实现的 compute_attitude_from_matches
-计算了单应矩阵却没有使用它，并且用 acos(宽高比) 估计姿态角——
-宽高比不是余弦值，该式在比值>1 时还会直接抛 ValueError。
-现在改为按专利流程真正求出旋转矩阵 R 与平移 t。
+本模块是对原有实现的**重写**：旧实现算了单应矩阵却没有使用它，且用
+acos(宽高比) 估计姿态角——宽高比不是余弦值，比值 > 1 时还会直接抛 ValueError。
 """
 import math
 import statistics
@@ -813,13 +809,6 @@ class ShipAttitudeErrorCorrector:
         self._ref_kp = kp
         self._ref_desc = desc
         return kp, desc
-
-    def _text_free_mask(self, gray_ref: np.ndarray) -> Optional[np.ndarray]:
-        """整幅图去掉文字区域后的掩膜（当前帧没有检测框时的兜底）"""
-        text_mask = self._get_reference_text_mask(gray_ref)
-        if text_mask is None:
-            return None
-        return cv2.bitwise_not(text_mask)
 
     def _invalidate_reference_cache(self) -> None:
         """参考图换了 → 文字掩码与特征缓存全部作废"""

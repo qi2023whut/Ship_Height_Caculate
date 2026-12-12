@@ -1,42 +1,99 @@
-# ===== 数据集 / 样本（体积大，不入库）=====
-data/*
-!data/README.md
-test_example_data/
-example_data/
-*.db
+# ============================================================
+#  智测千帆 —— GitHub 托管用 .gitignore
+#
+#  入库：源码 / 文档 / 随包权重(models) / OCR 模型 / README 配图
+#  不入库：数据集 / 训练产物 / 运行时数据 / 打包产物 / 超大视频
+# ============================================================
 
-# ===== 运行时用户数据（第十九轮起随项目存放，不入库）=====
-DataBase/user/
+# ---------- 操作系统 ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
 
-# ===== 训练与运行产物 =====
-runs/
-weights/
-*.pt
-*.onnx.cache
-logs/
-measurements_*.csv
-output/
-outputs/
+# ---------- IDE ----------
+.idea/
+.vscode/
+*.swp
+*.swo
 
-# ===== Python =====
+# ---------- AI 助手本地工作区（个人配置，不该进公共仓库）----------
+.claude/
+.codex/
+.clinerules/
+*.local.md
+
+# ---------- Python ----------
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+.eggs/
 .pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
 .venv/
 venv/
 env/
 
-# ===== IDE =====
-.idea/
-.vscode/
-*.swp
+# ---------- 打包产物（PyInstaller / Inno Setup）----------
+build/
+dist/
+dist_installer/
+*.manifest
 
-# ===== 系统 =====
-.DS_Store
+# ---------- 训练产物 ----------
+runs/
+weights/
+output/
+outputs/
+exp/
+*.onnx.cache
+
+# ---------- 内嵌的第三方源码副本 ----------
+# ultralytics 官方源码（AGPL-3.0）。仓库不收录，需要自训的用户按 README §5
+# 自行下载对应版本放到项目根即可；训练脚本会自动优先使用本地副本。
+ultralytics-8.3.163/
+
+# ---------- 数据集（体积大，约 7.8 G，不入库）----------
+data/*
+!data/*.md
+
+# ---------- 测试样例数据 ----------
+# 单个 mp4 超过 100 MB（GitHub 单文件上限），改走 Releases 分发；
+# 轻量的图片 / AIS CSV / 说明文档仍然入库。
+test_example_data/*.mp4
+
+# ---------- 运行时用户数据（每个人自己的数据库与日志）----------
+DataBase/user/
+DataBase/data/
+DataBase/logs/
+DataBase/exports/
+DataBase/ais/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+logs/
+measurements_*.csv
+scratch/
+
+# ---------- 演示视频 ----------
+# 166 MB 超单文件上限，走 Releases 分发；17 MB 的图片演示视频留在库里
+assets/videos/演示视频.mp4
+
+# ---------- 权重与模型 ----------
+# 只放行随包分发的 models/ 权重；其余 .pt 一律当训练产物
+*.pt
+!models/*.pt
+*.pth
+!models/*.pth
+*.onnx
+!assets/ocr_models/onnx/*.onnx
+*.engine
+*.trt
+
+# ---------- 杂项 ----------
+*.log
 Thumbs.db
-desktop.ini
-
-
-.claude

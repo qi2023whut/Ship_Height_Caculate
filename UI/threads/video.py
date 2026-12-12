@@ -51,37 +51,20 @@ class VideoProcessThread(QThread):
         #: 最后一帧显示画面（播完时保留画面，不刷成黑屏）
         self._last_display_frame = None
         # ── 播完后的"可拖动"状态（第二十七轮）────────────────────
-        #
-        # 播完之后线程**不退出**，而是停在"片尾待命"状态：
-        # 用户把进度条拖回中间 → :meth:`seek_to_frame` 唤醒线程 →
-        # 线程跳到那一帧继续播，暂停/播放等控制重新可用。
-        #
-        # 以前播完就 ``break`` 出循环、线程退出、按钮全被禁用，
-        # 于是"往回拖进度条看看"这件事彻底做不到。
+        # 播完之后线程**不退出**，停在"片尾待命"状态：用户把进度条拖回中间 →
+        # :meth:`seek_to_frame` 唤醒线程 → 跳到那一帧继续播（以前播完就 break
+        # 出循环、按钮全被禁用，"往回拖进度条看看"根本做不到）。
         self._finished_event = threading.Event()
         #: 播完信号是否已经发过（防止重复发）
         self._finished_notified = False
 
         # ── 检测节流（按**视频时间**，墙钟只作兜底）──
-        #
-        # 以前是"每 N 帧检测一次"，N = fps / detect_hz。视频卡顿时帧率会掉，
-        # 于是实际检测频率反而变高，检测线程和播放线程抢 CPU，
-        # 画面越播越卡（用户看到的"电脑卡"）。
-        #
-        # 改成按**墙钟**计时后，检测频率就是配置的 detect_hz，
-        # 无论机器快慢都一致，播放永远有富余算力。
-        #
-        # **第三十轮修正**：墙钟基准算出来的"每秒几次"是**真实世界**的每秒，
-        # 不是**视频内容**的每秒。逐帧渲染 + 图像增强把播放拖到
-        # **0.3~0.5 倍速**，于是 60 s 的视频实际要跑 150~250 s 墙钟 ——
-        # 1 Hz 照样产出 70~135 条样本（用户实测 70+，
-        # 详见 docs/整理说明.md §三十九）。
-        # 用户设的是"**每秒检测几次**"，那就必须按**视频时间**算：
-        # 每 1 s **视频内容**检测一次 → 60 s 视频 ≈ 60 条样本。
-        #
-        # 墙钟保留作**兜底**：个别编码器的 CAP_PROP_POS_MSEC 恒为 0，
-        # 那种情况下视频时间不可用，退回墙钟节流
-        # （宁可慢，也不能退化成"每帧都检测"）。
+        # 以前是"每 N 帧检测一次"，N = fps / detect_hz：视频卡顿时帧率掉，
+        # 实际检测频率反而变高，检测与播放抢 CPU，画面越播越卡。
+        # 第三十轮修正：墙钟基准算的是**真实世界**的每秒，而逐帧渲染 +
+        # 图像增强把播放拖到 0.3~0.5 倍速，于是 1 Hz 照样产出 70+ 条样本。
+        # 用户设的是"**每秒检测几次**"，就按**视频时间**算：
+        # 每 1 s **视频内容**检测一次 → 60 s 视频 ≈ 60 条样本（墙钟只作兜底）。
         self._detect_min_interval_sec = 1.0 / max(float(detect_hz), 0.1)
         self._last_detect_done_at = 0.0   # 上一次检测**结束**的时刻（墙钟，兜底用）
         self._last_detect_video_sec = -1.0  # 上一次检测触发时的**视频时间**（秒）
@@ -92,15 +75,10 @@ class VideoProcessThread(QThread):
         self._param_miss_counts = {}     # 参数连续丢失计数器
         self._ocr_running = False        # 标志 OCR 是否正在工作
         self._last_ocr_sec = -999.0      # 上次 OCR 时间，设为 -999 强制首帧执行
-        # 异步 OCR 的最小间隔（秒）。
-        # 交付要求："OCR 识别尽量每一帧都要进行" —— 这里把间隔压到
-        # 0.2 s，配合"上一次没跑完就跳过"的机制，实际效果是
-        # **能跑多快就跑多快**（OCR 一结束，下一帧立刻续上）。
-        # 识别器内部还有按图像内容的缓存，重复帧不会重复算。
-        self._ocr_interval_sec = 0.2
+        # 异步 OCR 的最小间隔（秒）= **检测间隔**：视频 1 Hz → 每秒识别一次。
+        self._ocr_interval_sec = 1.0 / max(float(detect_hz), 0.1)
 
         # 保存最后一帧的检测结果，用于非检测帧显示
-        self._last_drawn_frame = None
         self._last_ships_info = []
         self._last_params = {}
 
@@ -143,14 +121,9 @@ class VideoProcessThread(QThread):
 
             # 检测频率按**墙钟**控制（见 __init__ 里的节流说明）：
             # 每秒最多检测 detect_hz 次，与视频帧率无关。
-            self._delay_ms = 0
 
             print(f"视频信息: {self.total_frames} 帧, {self.fps} fps, "
                   f"检测频率 {self.detect_hz}Hz (每 {self._detect_min_interval_sec:.3f}s 一次)")
-
-            # 初始化高度缓冲（用于平均值计算）
-            self._height_buffers = {}
-            self._current_avg_heights = {}
 
             frame_idx = 0
             # ── 播放计时器 ──
@@ -178,9 +151,8 @@ class VideoProcessThread(QThread):
                     self._last_ocr_sec = -999.0
                     self._param_miss_counts = {}
 
-                    # 视频时间被跳过了，节流基准必须重置，
-                    # 否则"往回拖"之后 `current_sec - _last_detect_video_sec`
-                    # 会变成负数 —— 之后整整一段视频都不再触发检测。
+                    # 视频时间被跳过了，节流基准必须重置，否则"往回拖"之后
+                    # `current_sec - _last_detect_video_sec` 会变成负数 —— 之后一段视频都不再触发检测。
                     self._last_detect_video_sec = -1.0
 
                     self._should_seek = False
@@ -193,12 +165,9 @@ class VideoProcessThread(QThread):
                         break
 
                     if seeked:
-                        # **暂停状态下跳转**：读出目标帧并渲染一次，
-                        # 但**保持暂停**（画面停在跳转后的那一帧）。
-                        #
-                        # 以前这里直接 continue，把跳转"吃掉"了 ——
-                        # 画面还停在跳转前那一帧，非得等用户按播放才跳过去，
-                        # 于是"暂停 + 拖进度条"看起来像是没反应。
+                        # **暂停状态下跳转**：读出目标帧并渲染一次，但**保持暂停**。
+                        # 以前这里直接 continue 把跳转"吃掉"了，"暂停 + 拖进度条"
+                        # 看起来像是没反应。
                         ret, frame = cap.read()
                         if not ret:
                             # 跳到了末尾之后：保持暂停，画面不动
@@ -232,17 +201,10 @@ class VideoProcessThread(QThread):
                 if not goto_render:
                     ret, frame = cap.read()
                     if not ret:
-                        # 视频播放完毕 —— **不再自动从头重播**。
-                        #
-                        # 以前这里是"重新开始（循环播放）"：同一个视频播完
-                        # 自动从头再来一遍，检测也把同一段画面重算一遍，
-                        # 超高事件记录里于是出现成片的重复记录。
-                        #
-                        # 第二十七轮：播完之后**线程不退出**，而是停在
-                        # "片尾待命"状态 —— 用户把进度条拖回中间，
-                        # 线程就跳过去继续播，暂停/播放等控制也重新可用。
-                        # （以前这里直接 break，线程退出、按钮全被禁用，
-                        #  "往回拖进度条看看"这件事根本做不到。）
+                        # 视频播放完毕 —— **不再自动从头重播**（以前循环播放，
+                        # 检测把同一段画面重算一遍，超高事件记录里出现成片重复记录）。
+                        # 第二十七轮：播完后**线程不退出**，停在"片尾待命"，
+                        # 用户把进度条拖回中间，线程就跳过去继续播。
                         self.playback_finished = True
                         self._notify_playback_finished()
                         # 等到"用户拖了进度条"或"用户按了停止"再醒
@@ -260,11 +222,8 @@ class VideoProcessThread(QThread):
 
                     frame_idx += 1
                     self.frame_count = frame_idx
-                    # 保存原始备份用于暂停刷新。
-                    # 这里**不复制**整帧：``cap.read()`` 每次都会新分配一块数组，
-                    # 而本循环后续只读不写（display_frame 要么是 resize 的新数组，
-                    # 要么是 frame.copy()），直接持引用即可。
-                    # 1920x1080 一帧 6MB，每帧少一次拷贝能显著降低内存抖动。
+                    # 保存原始备份用于暂停刷新。这里**不复制**整帧：本循环后续只读不写，
+                    # 直接持引用即可（1920x1080 一帧 6MB，少一次拷贝能降低内存抖动）。
                     self._current_raw_frame = frame
 
                 # 每一帧都发送进度信号，确保进度条平滑更新
@@ -279,13 +238,8 @@ class VideoProcessThread(QThread):
                     self._trigger_async_ocr(frame, cap_pos_msec=current_msec)
 
                 # ── 检测节流：基准是**视频时间** ──────────────────
-                #
-                # 每隔 `1/detect_hz` 秒**视频内容**才检测一次。
-                # 视频时间取自 CAP_PROP_POS_MSEC（与画面内容同步，
-                # 播放多慢都不影响"每秒检测几次"的语义）。
-                #
-                # 视频时间不可用（部分编码器 POS_MSEC 恒为 0）时
-                # 退回墙钟节流，保证"绝不每帧都检测"。
+                # 每隔 `1/detect_hz` 秒**视频内容**才检测一次（视频时间取自
+                # CAP_PROP_POS_MSEC）；该值不可用时退回墙钟节流，保证"绝不每帧都检测"。
                 _interval = self._detect_min_interval_sec
                 if current_msec > 0:
                     if self._last_detect_video_sec < 0:
@@ -299,11 +253,7 @@ class VideoProcessThread(QThread):
 
                 if (should_detect or self._force_detect) and not self._detect_running:
                     self._force_detect = False
-                    # 触发时就把视频时间记下来：
-                    # 节流基准是"上一次**触发**时刻"，
-                    # 而不是"上一次检测结束时刻"——
-                    # 后者会把单次检测的耗时也叠加进间隔，
-                    # 实测频率会明显低于配置值。
+                    # 触发时记下视频时间：节流基准是"上一次**触发**时刻"，不是"检测结束时刻"。
                     if current_msec > 0:
                         self._last_detect_video_sec = current_sec
                     self._trigger_async_detect(frame.copy(), frame_idx, current_msec)
@@ -372,11 +322,7 @@ class VideoProcessThread(QThread):
                         display_frame, self._last_ships_info, updated_params, self._last_size_info)
 
                 # ── 手动 ROI：框内检测结果（与自动检测分开画）──
-                #
-                # **范围本身不画在画面上**（交付反馈："绘制检测框时，不在
-                # 画面中显示（我只是给一个范围，不要显示在画面中）"）：
-                # 范围只是限定模型去哪一块找船的隐形条件，画出来会和
-                # 真正的检测框混淆。画面上只出现**模型检出的船**的检测框。
+                # **范围本身不画在画面上**（用户只要一个范围），画面上只出现模型检出的船。
                 try:
                     from Core.measurement.drawing import draw_roi_results
                     if self._last_roi_results:
@@ -387,9 +333,8 @@ class VideoProcessThread(QThread):
                 except Exception as exc:
                     print(f"[ROI] 绘制 ROI 结果失败: {exc}")
 
-                # 不再使用 self._last_drawn_frame 作为备选方案
-                # 之前当 _last_ships_info 为空（没搜到船）时，会回退到后台线程发来的 stale 增强帧，导致 1Hz 闪烁
-                # 现在始终使用当前视频流处理后的 display_frame
+                # 不再使用 self._last_drawn_frame 作为备选方案：以前没搜到船时会回退
+                # 到后台线程发来的 stale 增强帧，导致 1Hz 闪烁。
 
                 # 发送非检测帧信号（如果正好刚刚 dispatched detect，也是作为非检测帧先显示生图）
                 self._last_display_frame = display_frame
@@ -414,11 +359,8 @@ class VideoProcessThread(QThread):
             self.error_signal.emit(f"视频处理错误: {str(e)}")
             print(f"视频处理错误: {e}")
         finally:
-            # 0. 线程退出时必须把"自己还在跑"的标志清掉
-            #
-            # 第二十六轮修的 bug：自然播完后 ``is_running`` 一直是 True，
-            # "视频已经结束"这件事在状态上完全看不出来，
-            # 后面所有"当前是不是视频场景"的判断都会算错。
+            # 0. 线程退出时必须把"自己还在跑"的标志清掉 —— 第二十六轮修的 bug：
+            # 自然播完后 ``is_running`` 一直是 True，"视频已经结束"看不出来。
             self.is_running = False
 
             # 1. 在释放之前，先获取并保存宽和高
@@ -428,21 +370,16 @@ class VideoProcessThread(QThread):
                 w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                 h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-            # 2. 现在可以安全地释放资源了
-            # 注意：``cap`` 可能是 None（VideoCapture 构造本身抛异常时），
-            # 直接 cap.release() 会在 finally 里再抛一次 AttributeError，
-            # 异常逃出 QThread.run() 会让整个进程 abort。
+            # 2. 现在可以安全地释放资源了。注意 ``cap`` 可能是 None，直接
+            # cap.release() 会在 finally 里再抛 AttributeError，逃出 QThread.run()
+            # 会让整个进程 abort。
             if cap is not None:
                 cap.release()
 
             # 3. 使用刚才保存的 w 和 h 创建空帧
             empty_frame = np.zeros((h, w, 3), dtype=np.uint8)
 
-            # 4. 发送信号
-            #
-            # 自然播完时**保留最后一帧**（不要刷成黑屏）：
-            # 黑屏是"用户按了停止"的语义，播完应当停在最后一帧上，
-            # 方便用户直接核对结果。
+            # 4. 发送信号。自然播完时**保留最后一帧**（黑屏是"用户按了停止"的语义）。
             if self.playback_finished and self._last_display_frame is not None:
                 self.frame_signal.emit(self._last_display_frame, {}, [], {}, False)
                 if not self._finished_notified:
@@ -508,9 +445,7 @@ class VideoProcessThread(QThread):
                         ts_ms = parse_timestamp_ms(ts)
                         if ts_ms is not None:
                             # 绝对物理时间 = 第一帧识别结果 - 此时的偏移量
-                            # （cap_pos_msec 是外层函数的参数，闭包直接可见；
-                            #   原来写 'cap_pos_msec' in locals() 是在 worker
-                            #   自己的局部作用域里找，永远找不到 → 偏移恒为 0）
+                            # （cap_pos_msec 是外层参数，闭包直接可见）
                             current_offset = cap_pos_msec
                             self._base_timestamp_ms = ts_ms - current_offset
                             print(f"[视频检测] 锚点时间已确定: {ts}, 基准毫秒: {self._base_timestamp_ms}")
@@ -535,10 +470,9 @@ class VideoProcessThread(QThread):
         """异步执行船舶检测（YOLO+图像增强），不阻塞主视频流播放"""
         import threading
 
-        # "正在检测"标志必须在这里（**调用方线程**）置位：
-        # 原来是在 worker 线程里置的，主循环下一帧就可能看到 False，
-        # 于是**同一个检测被并发触发两次** ——
-        # 两次检测各自写一条样本，样本数凭空翻倍。
+        # "正在检测"标志必须在这里（**调用方线程**）置位：原来在 worker 线程里
+        # 置，主循环下一帧就可能看到 False，于是同一个检测被并发触发两次，
+        # 两次各写一条样本，样本数凭空翻倍。
         self._detect_running = True
 
         def worker():
@@ -555,7 +489,6 @@ class VideoProcessThread(QThread):
                     return
 
                 # 保存结果
-                self._last_drawn_frame = img_draw
                 self._last_ships_info = ships_info
                 self._last_params = params
                 if params and 'size_info' in params:
@@ -610,20 +543,16 @@ class VideoProcessThread(QThread):
                 except Exception:
                     pass
 
-        # 2. 如果 AIS 没查到，检查手动输入。
-        # 如果没有手动输入，必须让 distance_m 保持 None，
-        # 这样底层的 detector 才会去读取我们刚刚更新的 OCR 缓存（_cached_ocr_params）。
+        # 2. 如果 AIS 没查到，检查手动输入。没有手动输入时必须让 distance_m
+        # 保持 None，底层的 detector 才会去读取刚更新的 OCR 缓存（_cached_ocr_params）。
         if distance_m is None:
             if self.manual_params and self.manual_params.get('laser_distance') is not None:
                 distance_m = self.manual_params['laser_distance']
                 distance_source = 'manual'
 
-        # 应用用户选择的特性
-        #
-        # 这些开关**不回滚**：以前检测结束时把开关恢复成"检测前的值"，
-        # 用户在检测过程中改的开关会被这一次恢复覆盖掉，
-        # 表现为"关掉的开关又自己开回来""换一个视频功能就不一样"。
-        # 现在检测器上的开关始终等于界面上的开关。
+        # 应用用户选择的特性：这些开关**不回滚** —— 以前检测结束时把开关恢复成
+        # "检测前的值"，用户在检测过程中改的开关会被覆盖，表现为"关掉的开关
+        # 又自己开回来"。现在检测器上的开关始终等于界面上的开关。
         self.detector.use_super_resolution = self.enable_features.get('sr', False)
         self.detector.use_optical_flow = self.enable_features.get('optical', False)
         # 船体水线检测（Canny 结构密度塌陷法），独立于光流
@@ -658,6 +587,8 @@ class VideoProcessThread(QThread):
             frame, distance_m,
             manual_params=pass_params,
             distance_source=distance_source,
+            # 视频模式用不到这份整帧标注（界面自己画），跳过省 10~40 ms
+            draw=False,
         )
 
         # ── 手动 ROI 框内检测（需求 18）──
@@ -741,9 +672,15 @@ class VideoProcessThread(QThread):
         self.detect_hz = detect_hz
         # 墙钟节流间隔：真正起作用的那个（与视频帧率无关）
         self._detect_min_interval_sec = 1.0 / max(float(self.detect_hz), 0.1)
-        self._delay_ms = 0
+        # OSD OCR 的识别节奏跟着检测频率走，并同步给检测器。
+        self._ocr_interval_sec = 1.0 / max(float(self.detect_hz), 0.1)
+        try:
+            self.detector.set_detection_hz(detect_hz)
+        except Exception:
+            pass
         print(f"[视频线程] 检测频率已更新: {detect_hz}Hz, "
-              f"每 {self._detect_min_interval_sec:.3f}s 检测一次, fps={self.fps}")
+              f"每 {self._detect_min_interval_sec:.3f}s 检测一次, "
+              f"每 {self._ocr_interval_sec:.3f}s 识别一次 OSD, fps={self.fps}")
 
     def update_manual_params(self, manual_params):
         """更新手动参数（用于视频播放时动态调整参数）"""

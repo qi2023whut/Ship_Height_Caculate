@@ -137,14 +137,8 @@ class AlertPanel(QWidget):
         super().__init__(parent)
         self.db_manager = db_manager
         self.config: BridgeAlertConfig = BridgeAlertConfig.load()
-        #: **尚未入库**的事件缓冲。
-        #:
-        #: 第三十三轮起这里只放"还没写进数据库"的事件；一旦入库成功，
-        #: 那条记录就从缓冲里删掉 —— 数据库成为**唯一**事实来源。
-        #:
-        #: 以前这里是"所有收到过的事件"，数据库里删掉的记录会从这份缓冲里
-        #: **复活**（界面上看着像没删掉），而且复活的那一行还没有主键，
-        #: 后面"处理选中"会按时间乱匹配、处理到别的记录上去。
+        #: **尚未入库**的事件缓冲 —— 入库成功即从缓冲删除，
+        #: 数据库是唯一事实来源（否则删掉的记录会从缓冲里"复活"）
         self._events: List[Dict[str, Any]] = []
         self._rows: List[Dict[str, Any]] = []   # 最近一次查询结果（导出用）
         self._session_id: str = ''              # 当前检测会话号（「本次会话」筛选用）
@@ -600,8 +594,7 @@ class AlertPanel(QWidget):
             record = dict(event)
         except Exception:
             return
-        # 缓冲里只留"还没入库"的；入库成功后立刻从缓冲里删掉，
-        # 数据库就是唯一事实来源（否则删掉的记录会"复活"）。
+        # 缓冲里只留"还没入库"的；入库成功后立刻移除
         record['_persisted_id'] = 0
         self._events.append(record)
 
@@ -614,8 +607,7 @@ class AlertPanel(QWidget):
                 new_id = 0
             if new_id > 0:
                 record['_persisted_id'] = new_id
-                # 已入库 → 从缓冲里移除（按**对象身份**移除，不用 ==，
-                # 否则两条内容完全一样的事件会被误删）
+                # 按对象身份移除（不用 ==，否则内容相同的两条会被误删）
                 for i, item in enumerate(self._events):
                     if item is record:
                         del self._events[i]
@@ -763,12 +755,7 @@ class AlertPanel(QWidget):
             pending_total = sum(
                 1 for r in rows if not int(r.get('acknowledged', 0) or 0))
 
-        # 内存里尚未入库的也要能看到，但**必须同样过筛**，
-        # 否则"只看待处理""限定等级"时仍会冒出不该显示的记录。
-        #
-        # 第三十三轮：缓冲里只可能有"还没写进数据库"的事件
-        # （入库成功的当场就从缓冲里删掉了），所以这里不会出现
-        # "库里已经删掉的记录又冒出来"的情况。
+        # 内存里尚未入库的也要能看到，但必须同样过筛
         local = self._filter_local(self._events, filters)
         known = {self._event_key(r) for r in rows}
         extra: List[Dict[str, Any]] = []
@@ -845,14 +832,7 @@ class AlertPanel(QWidget):
 
     @staticmethod
     def _source_label(source_type: Any) -> str:
-        """
-        来源列的中文显示
-
-        表里存的是 'image' / 'video'，界面上一直直接显示这两个英文，
-        而筛选下拉写的是「图片 / 视频」—— 同一列两种说法，
-        用户按"视频"筛完再在表里找 'video'，很容易以为筛错了
-        （第三十三轮用户反馈"检索还是有几条不对"）。
-        """
+        """来源列的中文显示，与筛选下拉（「图片 / 视频」）口径一致"""
         src = str(source_type or '').strip().lower()
         if src == 'image':
             return '图片'
@@ -938,9 +918,7 @@ class AlertPanel(QWidget):
                 f'　|　最高 {max_height:.2f} m，最大超阈 {max_ratio:.2f} 倍')
         if level_bits:
             text += f'　|　{level_bits}'
-        # 最近一次操作的结果也要看得见 ——
-        # 以前点完「处理选中」界面**一点变化都没有**，
-        # 用户只能猜是不是没生效（第三十三轮用户反馈）。
+        # 最近一次操作的结果也要看得见
         note = str(getattr(self, '_last_op_note', '') or '')
         if note:
             text += f'　|　{note}'
@@ -962,19 +940,7 @@ class AlertPanel(QWidget):
         lbl.updateGeometry()
 
     def _on_acknowledge(self) -> None:
-        """
-        把选中的事件标记为已处理（按数据库主键精确定位）
-
-        第三十三轮重写。原来有三个问题：
-
-        1. 整个循环包在一个 try 里 —— **任何一行**出错，后面的行就全都不处理，
-           而且只在控制台 print，界面上一点提示都没有
-           （用户看到的现象就是"处理选中总有几条没处理"）。
-        2. 没有主键的行（还没入库）走的是"按 event_time 找第一条"回退匹配。
-           event_time 只到**秒**，1 Hz 检测时同一秒可能有好几条事件，
-           于是会处理到**别的记录**上去。
-        3. 事件表是单选模式，用户根本选不中多行。
-        """
+        """把选中的事件标记为已处理（按数据库主键精确定位，逐行隔离失败）"""
         rows = sorted({i.row() for i in self.event_table.selectedIndexes()})
         if not rows:
             QMessageBox.information(self, "超限预警", "请先选中要处理的事件。")
@@ -982,17 +948,14 @@ class AlertPanel(QWidget):
 
         done = 0            # 已处理（写进库并生效）
         local_only = 0      # 还没入库，只能在本机标记
-        failed: List[str] = []   # 失败的行（附时间 + 船号，便于用户定位）
-        local_notes: List[str] = []   # 未入库的行 —— 说清楚原因
-        keys: List[str] = []
+        failed: List[str] = []       # 失败的行
+        local_notes: List[str] = []  # 未入库的行
+        keys: List[str] = self._selected_keys()
 
         for r in rows:
             item = self.event_table.item(r, 0)
             if item is None:
                 continue
-            key = item.data(Qt.UserRole + 1)
-            if key:
-                keys.append(str(key))
             label = item.text()
             try:
                 event_id = int(item.data(Qt.UserRole) or 0)
@@ -1000,8 +963,6 @@ class AlertPanel(QWidget):
                 event_id = 0
             try:
                 if event_id <= 0 and self.db_manager is not None:
-                    # 没有主键 → 按**完整事件键**回查（不是只按时间），
-                    # 避免处理到同一秒里的另一条记录
                     event_id = self._lookup_event_id(item)
                 if event_id > 0 and self.db_manager is not None:
                     changed = int(self.db_manager.acknowledge_over_height_events(
@@ -1011,9 +972,6 @@ class AlertPanel(QWidget):
                     else:
                         failed.append(f'{label}（记录已不存在）')
                 else:
-                    # 这条**根本没进库**（入库失败），只能在本机标记。
-                    # 顺带看看库里同船同刻还有几条 —— 如实告诉用户原因，
-                    # 免得用户以为是"处理选中"坏了。
                     near = self._near_match_count(item)
                     local_notes.append(
                         f'{label}（未入库；同船同刻库中另有 {near} 条）'
@@ -1023,8 +981,7 @@ class AlertPanel(QWidget):
                 print(f"[预警] 处理失败: {exc}")
                 failed.append(f'{label}（{exc}）')
 
-        # 内存副本也要改成"已处理" —— 否则刷新后这一行又变回"待处理"，
-        # 待处理计数也跟着对不上
+        # 内存副本同步改成"已处理"，否则刷新后又变回"待处理"
         if keys:
             key_set = set(keys)
             stamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -1048,7 +1005,6 @@ class AlertPanel(QWidget):
                 + '\n'.join(failed[:8])
                 + ('\n…' if len(failed) > 8 else ''))
         elif local_notes:
-            # 不算失败，但要说清楚：这几条压根没进库
             QMessageBox.information(
                 self, "超限预警",
                 f'已处理 {done} 条。另有 {local_only} 条未入库，'
@@ -1059,18 +1015,10 @@ class AlertPanel(QWidget):
 
     def _lookup_event_id(self, item: QTableWidgetItem) -> int:
         """
-        按完整事件键回查主键（行上没有主键时用）
+        按完整事件键（会话号+时刻+船号+高度+帧号）回查主键
 
-        事件键 = 会话号 + 事件时刻 + 船号 + 高度 + 帧号。
-        **不能只按事件时刻**：它只到秒，同一秒可能有多条不同的记录。
-
-        **只认完整键，不做"近似匹配"**：
-        界面上没有主键的行，说明这条事件当初**根本没入库**
-        （写库失败）。它在库里没有对应记录，
-        拿"帧号对不上"之类的近似条件去套，
-        套中的必然是**另一条记录** —— 那比不处理更糟
-        （用户点的是这条，库却被标了那条）。
-        这种行只在本机标记，界面会明说"N 条未入库（仅在本机标记）"。
+        只认完整键、不做近似匹配：没有主键说明这条压根没进库，
+        近似条件套中的必然是**另一条**记录。
         """
         if self.db_manager is None:
             return 0
@@ -1089,14 +1037,7 @@ class AlertPanel(QWidget):
             return 0
 
     def _near_match_count(self, item: QTableWidgetItem) -> int:
-        """
-        库里"同船同刻"还有几条记录（给没入库的行做诊断用）
-
-        用户看到"这一条没处理"时，最想知道的是**为什么**。
-        如果库里同船同刻压根一条都没有，说明是这条事件没写进去；
-        如果有，说明是同一秒里的其它事件 —— 界面如实报出来，
-        而不是让用户猜。
-        """
+        """库里"同船同刻"还有几条记录 —— 用于如实说明"为什么这条没处理" """
         if self.db_manager is None:
             return 0
         try:
@@ -1295,8 +1236,7 @@ class AlertPanel(QWidget):
         except Exception as exc:
             print(f"[预警] 清理失败: {exc}")
             deleted = 0
-        # 缓冲里还没入库、但已经被标记成"已处理"的那几条也一并清掉，
-        # 否则它们会在刷新后**复活**（第三十三轮修掉的"删了还在"的根因）。
+        # 缓冲里已标记"已处理"的未入库事件也一并清掉，否则会复活
         local_deleted = self._drop_local_acknowledged(filters)
         self._last_op_note = (f'已删除 {deleted} 条'
                               + (f'（另有 {local_deleted} 条未入库记录一并清除）'

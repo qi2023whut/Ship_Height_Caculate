@@ -34,7 +34,7 @@ from ..camera.params_parser import parse_camera_params
 from ..correction import HeightErrorCorrector
 from ..enhancement.image_enhancement import ImageEnhancer
 from ..segmentation import ShipSegmenter
-from ..tracking import ShipTracker, TrackStatus
+from ..tracking import ShipTracker
 from ..tracking.signal_filters import MedianWindowFilter
 from ..waterline.optical_flow import ShipEdgeExtractor
 from .drawing import default_draw_options, draw_results
@@ -169,6 +169,16 @@ class ShipDetector:
         # 它与"光流"是两件事：光流只负责帧间运动补偿，
         # 水线检测负责在当前帧定位船-水交界，因此独立开关、默认开启。
         self.use_waterline_detection = True
+        # ---- OSD OCR 的识别节奏：跟随检测频率 ----
+        # 需求："OCR 识别最好还是一帧识别一次（根据检测频率来，
+        # 例如视频 1 Hz 那就每秒识别一次）"：detect_hz=1 → 每 1 秒识别一次，
+        # detect_hz=10 → 每 0.1 秒一次；set_ocr_refresh_interval() 可覆盖。
+        # 计时从**一次识别的开始**算起（单次 OCR 要 ~1 s，从结束算起则节流失效）。
+        self.detect_hz: float = 1.0
+        self._ocr_interval_override: Optional[float] = None
+        self.ocr_refresh_interval: float = 1.0 / self.detect_hz
+        self._ocr_param_cache: Optional[Dict] = None
+        self._ocr_param_cache_time: float = 0.0
         # 按航迹缓存"分割精化结果"：
         # 分割（GrabCut）是整条视频链路最耗时的一步（单船约 2 s），
         # 而同一艘船的"上/下边缘相对检测框的偏移"在若干帧内基本不变。
@@ -205,8 +215,7 @@ class ShipDetector:
         # 第二十七轮（需求4）：水线搜索 ROI 的扩展量 = 「边缘 ROI 扩展」
         # （默认 12 px）—— 检测框底边上下各扩展同样的数值。
         self.edge_extractor.set_waterline_roi_expand(
-            self.seg_edge_roi_expand_px)
-        # ── 时序稳定性闸门（第二十六轮新增）────────────────────────────
+            self.seg_edge_roi_expand_px)        # ── 时序稳定性闸门（第二十六轮新增）────────────────────────────
         #
         # 三组对照实验的共同结论：问题不在"某个算法的精度"，
         # 而在**逐帧独立取值** —— 每帧都挑一个当帧最优下边缘，
@@ -248,7 +257,9 @@ class ShipDetector:
 
         # ---- 目标跟踪（Core/tracking）----
         self.track_store = track_store
-        self.tracker = ShipTracker(track_store=track_store) if use_tracking else None
+        # auto_persist=False：落库统一在测高之后做一次（_sync_track_heights），
+        # 否则每帧每条船会写两遍库，且第一遍写的是测高前的旧高度。
+        self.tracker = ShipTracker(track_store=track_store, auto_persist=False) if use_tracking else None
 
         # ---- 图像分割（Core/segmentation）----
         self.segmentation_model_path = segmentation_model
@@ -260,7 +271,6 @@ class ShipDetector:
 
         # 前一帧（用于光流法）
         self.prev_img = None
-        self.prev_gray = None
 
         # 统计信息
         self.detection_count = 0
@@ -301,6 +311,33 @@ class ShipDetector:
 
         # 强制预初始化并暖机 OCR 模型（保证主界面出来后极速响应）
         self._warmup_ocr(load_progress_callback)
+
+    # ------------------------------------------------------------------
+    def set_optical_methods(self, methods) -> list:
+        """设置水线检测用的光流方法
+
+        界面「增强功能 → 光流法」里勾的是 Lucas-Kanade 还是 Farneback，
+        由这里**统一下发**给边缘/水线提取器。
+
+        以前界面只是把选择写进 ``self.optical_methods``，而只有 AIS 重检测
+        那一路会去读它 —— 图片、视频的常规测高一直用默认的 Farneback，
+        界面上勾的 Lucas-Kanade 实际不生效。现在所有测高链路共用这里。
+
+        :param methods: ``['lk']`` / ``['fb']``（可同时给两个，取第一个）
+        :return: 实际生效的方法列表
+        """
+        allowed = ('lk', 'fb', 'lucas_kanade', 'farneback')
+        picked = []
+        for m in (methods or []):
+            key = str(m).strip().lower()
+            if key in allowed and key not in picked:
+                picked.append(key)
+        self.optical_methods = picked
+        try:
+            self.edge_extractor.set_method(picked[0] if picked else 'fb')
+        except Exception as exc:
+            print(f"[光流] 设置光流方法失败: {exc}")
+        return self.optical_methods
 
     # ------------------------------------------------------------------
     def _warmup_ocr(self, load_progress_callback):
@@ -504,7 +541,9 @@ class ShipDetector:
 
         - ``ocr``    ：用 OCR 从 OSD 读出的激光距离（Core/ocr 解析结果）
         - ``fixed``  ：固定默认值
-        - ``serial`` / ``network``：走硬件接口（Core/hardware/hardware_interface.py）
+        - ``serial`` / ``network`` / ``hardware``：走硬件接口
+          （Core/hardware/hardware_interface.py）；``hardware`` 不区分传输方式，
+          用于模拟模式 —— 它给的是**固定占位值**，不是实测。
 
         :param img: 输入图像
         :param params: 相机参数字典
@@ -525,16 +564,19 @@ class ShipDetector:
             # 原来这里直接返回常量 0.0，set_laser_distance 形同虚设。
             return self.laser_distance
 
-        if source in ('serial', 'network'):
+        if source in ('serial', 'network', 'hardware'):
             # 硬件测距：由 UI 连接好的激光测距仪提供距离
+            manager = None
             try:
                 from ..hardware.hardware_interface import get_hardware_manager
-                distance = get_hardware_manager().get_laser_distance()
+                manager = get_hardware_manager()
+                distance = manager.get_laser_distance()
             except Exception as e:
                 print(f"硬件测距调用失败({e})，使用固定值")
                 distance = None
             if distance:
-                print(f"从硬件({source})获取激光距离: {distance}m")
+                label = manager.laser_source_label() if manager else source
+                print(f"从{label}获取激光距离: {distance}m")
                 return float(distance)
             print(f"硬件({source})未返回有效距离，使用固定值")
             return DEFAULT_LASER_DISTANCE
@@ -548,8 +590,12 @@ class ShipDetector:
         print(f"激光测距距离已设置为: {distance}米")
 
     def set_laser_distance_source(self, source: str):
-        """设置激光测距数据源 ('fixed', 'ocr', 'serial', 'network')"""
-        if source in ['fixed', 'ocr', 'serial', 'network']:
+        """设置激光测距数据源 ('fixed', 'ocr', 'serial', 'network', 'hardware')
+
+        ``hardware`` 表示"走硬件接口但不区分传输方式"（例如模拟模式）；
+        ``serial`` / ``network`` 则指明具体走哪条链路。
+        """
+        if source in ['fixed', 'ocr', 'serial', 'network', 'hardware']:
             self.laser_distance_source = source
             print(f"激光测距数据源已设置为: {source}")
         else:
@@ -565,9 +611,16 @@ class ShipDetector:
         :param img: 输入图像
         :return: (原始图像, AI检测图像, 视觉显示图像, 尺寸信息字典)
         """
-        original = img.copy()
-        processed_detect = img.copy()
-        processed_display = img.copy()
+        # 三份全图拷贝（1920x1080x3 每份 ~6 MB）是纯浪费：
+        #   · processed_detect 只被**读**（YOLO 推理 / 增强输入），增强函数
+        #     内部自己会 copy，返回的是新数组；
+        #   · processed_display 只被 draw_results 读，而 draw_results 拿到的是
+        #     调用方给的**可写副本**（见 _detect_ships 里的 display_img.copy()）；
+        #   · original 只被读（检测回退 / 姿态参考帧 / 上一帧缓存）。
+        # 所以这里全部**不复制**，需要可写副本的地方各自复制一次即可。
+        original = img
+        processed_detect = img
+        processed_display = img
 
         h_orig, w_orig = original.shape[:2]
         size_info = {
@@ -675,7 +728,8 @@ class ShipDetector:
                      distance_m: Optional[float] = None,
                      environment: Optional[Dict] = None,
                      manual_params: Optional[Dict] = None,
-                     distance_source: Optional[str] = None) -> Tuple[np.ndarray, List[ShipDetectionResult], Dict]:
+                     distance_source: Optional[str] = None,
+                     draw: bool = True) -> Tuple[np.ndarray, List[ShipDetectionResult], Dict]:
         """
         检测船舶并计算高度
 
@@ -685,15 +739,17 @@ class ShipDetector:
         :param environment: 环境参数字典（用于误差改正）
         :param manual_params: 手动设置的相机参数（可选）
         :param distance_source: 距离来源标识（'ais' / 'manual' / 'ocr' / 'fixed'）
+        :param draw: 是否绘制标注结果。视频模式下界面自己画，
+            这里画的那份没人要，传 False 跳过（省 10~40 ms + 一次整帧拷贝）。
         :return: (绘制后的图像, 检测结果列表, 相机参数)
         """
         with self._lock:
             return self._detect_ships(img, distance_m, environment, manual_params,
-                                      distance_source)
+                                      distance_source, draw)
 
     # ------------------------------------------------------------------
     def _detect_ships(self, img, distance_m, environment, manual_params,
-                      distance_source=None):
+                      distance_source=None, draw=True):
         # ========== 步骤 D-1：OSD 参数识别（可选） ==========
         ocr_params = self._ocr_extract(img, manual_params)
 
@@ -836,8 +892,16 @@ class ShipDetector:
         self._sync_track_heights(ships_info)
 
         # ========== 保存前一帧（光流用） ==========
-        self.prev_img = original_img.copy()
-        self.prev_gray = cv2.cvtColor(original_img, cv2.COLOR_BGR2GRAY)
+        #
+        # 只有**光流判据**真的要用到上一帧时才留。
+        # 关闭光流时这两行是纯浪费：一次全图 copy（~6 MB）+ 一次全图灰度化，
+        # 在 1920x1080 上合计 ~2~3 ms/帧。
+        if self.use_optical_flow:
+            self.prev_img = original_img.copy()
+        else:
+            # 光流关闭时不要留**上一张不同的图**的引用 ——
+            # 用户中途打开光流时，旧帧会让位移补偿算到完全无关的位移上。
+            self.prev_img = None
         self._frame_index += 1
 
         # ========== 排序：最靠近图像水平中心（c_x）的船排第一个 ==========
@@ -852,9 +916,17 @@ class ShipDetector:
             print(f"[预警] 超高检查失败: {exc}")
 
         # ========== 绘制结果 ==========
-        img_draw = draw_results(display_img.copy(), ships_info, params, size_info,
-                                trails=self.get_track_trails(),
-                                options=self._draw_options_with_matches())
+        #
+        # 视频模式下这份图**没人要**：视频线程只取 ships_info/params，
+        # 显示用的画面是界面自己按显示分辨率画的（另一块画布）。
+        # 画它一次要 10~40 ms，外加一次整帧拷贝（1080p ≈ 6 MB）——
+        # 所以调用方可以传 draw=False 直接跳过。
+        if draw:
+            img_draw = draw_results(display_img.copy(), ships_info, params, size_info,
+                                    trails=self.get_track_trails(),
+                                    options=self._draw_options_with_matches())
+        else:
+            img_draw = display_img
 
         params['size_info'] = size_info
         return img_draw, ships_info, params
@@ -879,6 +951,26 @@ class ShipDetector:
         if not auto_extract:
             return ocr_params
 
+        # ---- 按时间节流：OSD 里的时间/焦距/距离不会每帧都变 ----
+        #
+        # 单次 OSD OCR 要 ~0.9 s（三个 ROI 并行 + 文字识别），
+        # 逐帧重跑会让整条管线慢一个数量级 —— 实测：
+        #   逐帧 OCR：3050 ms/帧   不 OCR：126 ms/帧
+        # 所以这里按 ``ocr_refresh_interval``（秒）复用上一次结果。
+        # 界面视频链路本来就传 auto_extract=False，不受这里影响；
+        # 受影响的是"直接调 detect_ships() 不传 manual_params"的脚本用法。
+        now = time.time()
+        cached = getattr(self, '_ocr_param_cache', None)
+        if (cached is not None
+                and self.ocr_refresh_interval > 0
+                and (now - self._ocr_param_cache_time) < self.ocr_refresh_interval):
+            return dict(cached)
+
+        # 计时**从这一次识别的开始**算（见 __init__ 里的说明）：
+        # 单次 OCR 要 ~1 s，从结束算起的话间隔会被识别耗时吃掉，
+        # 结果是"每次调用都重新识别"，等于没节流。
+        self._ocr_param_cache_time = now
+
         print("================ 正在通过 OCR 自动抽取参数 ================")
         try:
             # 延迟初始化，保持 OCR 对象供复用
@@ -900,7 +992,46 @@ class ShipDetector:
         except Exception as e:
             print(f"OCR模块调用失败: {e}")
 
+        # 成功和失败**都**记账：
+        # 画面里根本没有 OSD 时，OCR 每次都失败 —— 以前失败不记账，
+        # 于是每一帧都重跑一次 OCR（~0.9 s/帧），整条管线被拖垮。
+        # 现在失败也缓存（缓存内容为空 dict），
+        # 调用方拿不到参数时会照常走"手动参数/默认值"那条路，
+        # 只是不再每帧重试。
+        self._ocr_param_cache = dict(ocr_params)
         return ocr_params
+
+    # ------------------------------------------------------------------
+    def set_ocr_refresh_interval(self, seconds: Optional[float]) -> None:
+        """
+        设置 OSD OCR 的复用间隔（秒）。
+
+        * ``None`` —— 跟随检测频率（默认行为：1 Hz → 每秒识别一次）
+        * ``0`` —— 每次调用都重新识别（最实时，也最慢，约 1 s/次）
+        * ``>0`` —— 间隔内的调用直接复用上一次的结果
+
+        OSD 上的时间、焦距、变倍不会逐帧变化，激光距离的变化频率
+        也远低于帧率，所以按检测频率复用是安全的。
+        """
+        if seconds is None:
+            self._ocr_interval_override = None
+            self.ocr_refresh_interval = 1.0 / max(self.detect_hz, 0.1)
+        else:
+            self._ocr_interval_override = max(0.0, float(seconds))
+            self.ocr_refresh_interval = self._ocr_interval_override
+        self._ocr_param_cache = None
+
+    # ------------------------------------------------------------------
+    def set_detection_hz(self, detect_hz: float) -> None:
+        """设置检测频率（Hz）—— OSD OCR 的识别节奏跟随它
+
+        视频界面切换检测频率（1/2/5/10 Hz）时由界面调用。
+        """
+        self.detect_hz = max(0.1, float(detect_hz))
+        if self._ocr_interval_override is None:
+            self.ocr_refresh_interval = 1.0 / self.detect_hz
+        self._ocr_param_cache = None
+
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -1161,9 +1292,15 @@ class ShipDetector:
         if len(results.boxes) == 0:
             return boxes
 
-        for box in results.boxes:
-            x1_raw, y1_raw, x2_raw, y2_raw = box.xyxy[0].cpu().numpy().astype(int)
-            conf = float(box.conf[0].cpu().numpy())
+        # 一次性把张量搬到 CPU：原来在**循环体内**逐框 .cpu()，
+        # 每个框都要跟设备同步一次（GPU 上每次 0.5~5 ms），
+        # 而且同步发生在推理刚结束、队列最深的时候 —— N 个框就是 N 次停顿。
+        xyxy = results.boxes.xyxy.cpu().numpy()
+        confs = results.boxes.conf.cpu().numpy()
+
+        for idx in range(len(xyxy)):
+            x1_raw, y1_raw, x2_raw, y2_raw = xyxy[idx].astype(int)
+            conf = float(confs[idx])
 
             # 坐标映射回原始图像
             x1 = int(x1_raw / scale_x)
@@ -1215,7 +1352,17 @@ class ShipDetector:
     # ------------------------------------------------------------------
     def _sync_track_heights(self, ships_info: List[ShipDetectionResult]):
         """把测得的高度回写到航迹，做 EMA 时序平滑"""
-        if not self.use_tracking or self.tracker is None or not ships_info:
+        if not self.use_tracking or self.tracker is None:
+            return
+        # 注意：**没有检出船时也要往下走** ——
+        # 航迹落库（flush_to_store）在这里统一做，
+        # 早前的"没船就 return"会让丢失的航迹永远写不进库
+        # （检测器已把 tracker 的自动落库关掉，落库只在这里发生一次）。
+        if not ships_info:
+            try:
+                self.tracker.flush_to_store()
+            except Exception as exc:
+                print(f"[跟踪] 航迹写库失败: {exc}")
             return
         try:
             heights = {}
@@ -1604,18 +1751,15 @@ class ShipDetector:
         if params_valid and model.is_valid:
             # ---- 改正前：用**检测框**上下边缘直接测高（未做任何改正）----
             #
-            # 这一项是"改正前"的唯一基准。以前这里直接用的是**精化后**的边缘，
-            # 于是 raw_height 里已经含了 e1，改正器又按约定不再重复累加，
-            # 结果数据库里"改正前 / 改正后"两列永远相等 —— 看上去像改正没起作用，
+            # 这一项是"改正前"的唯一基准。以前直接用**精化后**的边缘，
+            # 于是 raw_height 里已经含了 e1，改正器又不再重复累加，
+            # 数据库里"改正前 / 改正后"两列永远相等 —— 看上去像改正没起作用，
             # 实际是基线取错了。改成"检测框测高 = 改正前"之后：
-            #     改正前 = 检测框测高
-            #     改正后 = 边缘精化 + 姿态改正
-            # 两列会真实反映改正带来的变化。
+            #     改正前 = 检测框测高；改正后 = 边缘精化 + 姿态改正
             #
             # 口径（第二十二轮要求）：**直接用检测框所占的像素数值**换算，
-            # 即平行投影 H = h · d / f，不再用逐点射线模型 ——
-            # 射线模型会额外引入"上下边缘到光轴的视角差"，
-            # 于是"改正前"那一列里混进了透视修正，不再是纯粹的检测框口径。
+            # 即平行投影 H = h · d / f —— 射线模型会额外引入"上下边缘到光轴
+            # 的视角差"，"改正前"那一列就不再是纯粹的检测框口径。
             raw_height = model.metric_height(pixel_height_bbox)
 
             # ---- 边缘精化后的高度（改正后的起点）----
@@ -1626,17 +1770,13 @@ class ShipDetector:
             # ---- 透视交叉校验（第二十八轮需求7）------------------------
             #
             # 交底书 E2 的 H = h·d/f 是**平行投影近似**：它把"上下边缘
-            # 到光轴的视角差"整体忽略了。船不在光轴上（或者相机有俯仰角）
-            # 时，这个近似的偏差是**系统性**的，不是随机误差，
-            # 误差改正器也纠正不了它。
+            # 到光轴的视角差"整体忽略了。船不在光轴上（或相机有俯仰角）
+            # 时，这个偏差是**系统性**的，误差改正器也纠正不了。
             #
             # 这里**不改变交付口径**（仍然是 h·d/f，验收脚本依赖这一点），
             # 只是额外算一遍**逐点射线模型** h(y) = d·tan(tilt+atan((y−c_y)/f))，
-            # 把两者的相对偏差作为**诊断量**报出来：
-            #   偏差 > 3% → 界面提示"该目标离光轴较远/相机有俯仰，
-            #                 平行投影近似带来的系统性偏差已达 x%"。
-            # 这样"高度到底准不准"有了**可核对的口径**，
-            # 而不是只有一个数字。
+            # 把两者的相对偏差作为**诊断量**报出来（偏差 > 3% → 界面提示
+            # "该目标离光轴较远/相机有俯仰"），让"高度到底准不准"有可核对口径。
             ray_model_height = 0.0
             perspective_deviation_pct = 0.0
             try:
@@ -1907,16 +2047,12 @@ class ShipDetector:
         # ---- 下边缘时序稳定性闸门（第二十六轮新增）------------------
         #
         # 逐帧独立挑"当帧最优下边缘"，等于在时序曲线上叠加高频噪声源：
-        # 水面反光、浪花遮挡时，帧与帧的下边缘能差十几像素，
-        # 于是 A 组（光流水线）毛刺密集、C 组（基础边缘）向下尖刺。
-        #
-        # 闸门按航迹维护"最近若干帧采信过的下边缘"，
-        # 用中位数 + MAD 判离群：
+        # 水面反光、浪花遮挡时帧间下边缘能差十几像素。
+        # 闸门按航迹维护"最近若干帧采信过的下边缘"，用中位数 + MAD 判离群：
         #   水线离群 → 换分割底；分割底离群 → 换检测框底；
         #   全都离群 → 保持上次采信的下边缘。
-        #
-        # 注意：只有在**上边缘确实是分割上边缘**时才做替换 ——
-        # 整对回退到检测框的分支已经提前 return，不会走到这里。
+        # 只有在**上边缘确实是分割上边缘**时才做替换 —— 整对回退到检测框
+        # 的分支已经提前 return。
         gate = getattr(self, '_edge_gate', None)
         if gate is not None and track_id is not None:
             candidates = [(int(y_water_final), edge_sources.get('bottom', 'bbox'))]

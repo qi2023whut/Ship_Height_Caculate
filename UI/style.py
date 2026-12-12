@@ -3,34 +3,22 @@
 界面设计系统（macOS Sonoma / Sequoia 视觉规范）
 
 设计要点（对齐 macOS 原生观感）：
-
-* 字体：SF Pro 优先，回落到苹方 / 微软雅黑，基础字号 13px（macOS 系统字号 13px，
-  本项目是数据密集型工程软件，取 13px 以保证一屏能多显示内容又不失可读性）
+* 字体：SF Pro 优先，回落到苹方 / 微软雅黑，基础字号 13px
 * 色彩：系统语义色 —— 强调蓝 #007AFF、成功 #34C759、警告 #FF9F0A、危险 #FF3B30
-* 层次：窗口底色 #F2F2F7，卡片纯白，分隔线 #E5E5EA
-* 圆角：按钮/输入框 8px，卡片与分组框 12px
+* 层次：窗口底色 #F2F2F7，卡片纯白，分隔线 #E5E5EA；圆角 8px / 12px
 * 反馈：hover 提亮、pressed 压深、focus 显示 3px 半透明聚焦环
 * 控件：原生标题栏、细滚动条、无网格表格、macOS 风格开关与滑块
 
-**高 DPI（HiDPI）与字号缩放**
-
-本模块把"尺寸"从颜色令牌里单独拆出来，做成可整体缩放的度量表：
-
-1. **系统缩放**由 Qt 的 ``AA_EnableHighDpiScaling`` 负责（必须在创建
-   ``QApplication`` **之前**设置，见 ``Core/main/main.py``）。
-   在 200% 缩放的屏幕上，Qt 会把整个界面按 2 倍渲染：
-   13px 的字体在物理像素上占 26px，既清晰又符合"随屏幕放大"的直觉。
-   未开启时 Qt 处于 DPI-unaware 模式，13px 只占 13 个物理像素 ——
-   在 2880×1800 的屏幕上看起来只有一半大，这正是"字体偏小且不随屏幕变化"的根因。
-
-2. **用户缩放**由本模块的 ``ui_scale`` 提供（界面右上角的「缩放」滑块），
-   在系统缩放之上再乘一个系数（50% ~ 150% 连续可调），用于照顾不同视力与不同工位。
+缩放分两层：**系统缩放**由 Qt 的 ``AA_EnableHighDpiScaling`` 负责（须在创建
+``QApplication`` **之前**设置，见 ``Core/main/main.py``）；
+**用户缩放**由 ``ui_scale`` 提供（界面右上角「缩放」滑块），在系统缩放之上
+再乘一个系数（50% ~ 150% 连续可调）。
 
 对外接口：
     get_stylesheet(dark=False, scale=None)  取整份 QSS
-    apply_app_font(app, scale=None)         把系统字体栈应用到 QApplication
+    apply_app_font(app, scale=None)         应用系统字体栈
     get_ui_scale() / set_ui_scale(s)        读写用户缩放系数
-    scale_px(n)                              把逻辑像素换算成缩放后的值
+    scale_px(n)                              逻辑像素换算成缩放后的值
 """
 from __future__ import annotations
 
@@ -72,7 +60,6 @@ LIGHT = {
     "hover_fill": "rgba(0, 0, 0, 0.045)",
     "press_fill": "rgba(0, 0, 0, 0.085)",
     "scroll_handle": "#C7C7CC",
-    "shadow": "rgba(0, 0, 0, 0.12)",
 }
 
 DARK = {
@@ -100,7 +87,6 @@ DARK = {
     "hover_fill": "rgba(255, 255, 255, 0.08)",
     "press_fill": "rgba(255, 255, 255, 0.14)",
     "scroll_handle": "#48484A",
-    "shadow": "rgba(0, 0, 0, 0.5)",
 }
 
 # ----------------------------------------------------------------------
@@ -123,7 +109,6 @@ BASE_METRICS: Dict[str, int] = {
     "font_small": 11,      # 脚注 / 状态角标
     "font_subhead": 15,    # 卡片小标题
     "font_head": 20,       # 区块标题
-    "font_title": 24,      # 页面级标题
     "font_mono": 12,       # 等宽（数值列）
     # 控件
     "radius_control": 8,
@@ -149,32 +134,16 @@ BASE_METRICS: Dict[str, int] = {
 #: 用户缩放系数（由界面上的「缩放」滑块控制）
 _UI_SCALE: float = 1.0
 
-# ----------------------------------------------------------------------
 # 自动缩放（第三十一轮需求1：**取消**按屏幕大小整体放大）
 # ----------------------------------------------------------------------
+# 主流桌面软件（Chrome / VS Code / Office）**都不按屏幕大小整体放大界面**：
+# 字号与间距是固定的逻辑像素（物理 DPI 交给 Qt 的 ``AA_EnableHighDpiScaling``）；
+# 窗口**铺满**屏幕可用区域（``_fit_window_to_screen``）；
+# 布局**自适应**（画面区吸收多余空间，操作面板宽度稳定）；
+# 只有用户滑块（「设置 → 外观 → 界面缩放」）会整体放大界面。
 #
-# 第二十九轮需求3 的做法是"按屏幕可用区域推导一个几何缩放系数，
-# 再与用户滑块相乘"：屏幕比 1920×1080 大多少，界面就整体放大多少。
-#
-# 第三十一轮用户指出"屏幕自动缩放没有处理好，这是个大问题"，
-# 并要求"使用主流软件的处理方式"。主流桌面软件
-# （Chrome / VS Code / JetBrains / Office）**都不这么做**：
-#
-# ==========================  ==========================================
-# 主流做法                    本项目的落实
-# ==========================  ==========================================
-# 字号、间距是**固定的逻辑像素**  不再按屏幕大小放大；物理 DPI 由
-#                            Qt 的 ``AA_EnableHighDpiScaling`` 负责
-# 窗口**铺满**屏幕可用区域      ``_fit_window_to_screen`` 填满工作区
-# 布局**自适应**（拉伸/滚动）    画面区吸收多余空间，操作面板宽度稳定
-# 用户缩放是**显式的浏览器式缩放** 保留「设置 → 外观 → 界面缩放」滑块，
-#                            它是唯一会整体放大界面的开关
-# ==========================  ==========================================
-#
-# 也就是说：**"自动缩放"这一层被取消了**，
-# ``compute_auto_scale`` 恒为 1.0（函数保留，避免调用方全部改造），
-# 实际生效的缩放 = 用户滑块。
-#
+# 即 **"自动缩放"这一层被取消**：``compute_auto_scale`` 恒为 1.0
+# （函数保留，避免调用方全部改造），实际生效的缩放 = 用户滑块。
 #: 自动缩放系数（第三十一轮起**恒为 1.0**）
 _AUTO_SCALE: float = 1.0
 
@@ -189,8 +158,6 @@ AUTO_SCALE_MAX = 1.0
 #: 第三十一轮起它**不再参与缩放计算**，只作为"这套布局是按多大屏幕
 #: 设计的"这一事实的记录，保留是为了让后来的人一眼看懂
 #: 布局里那些魔法数字（如 620 / 940）的来历。
-SCREEN_REF_WIDTH = 1920
-SCREEN_REF_HEIGHT = 1080
 
 #: 缩放滑块的最小值（百分比）
 UI_SCALE_MIN = 50
@@ -1085,13 +1052,11 @@ def html_tokens(dark: Optional[bool] = None) -> Dict[str, str]:
     return {
         "surface": d["surface"],
         "surface_alt": d["surface_alt"],
-        "window": d["window"],
         "border": d["separator"],
         "text": d["text"],
         "text2": d["text_secondary"],
         "text3": d["text_tertiary"],
         "accent": d["accent"],
-        "accent_soft": d["accent_soft"],
         "success": d["success"],
         "success_soft": d["success_soft"],
         "warning": d["warning"],
@@ -1108,6 +1073,11 @@ def set_role(widget, role: str) -> None:
     Qt 的动态属性在运行时改变后不会自动重新匹配样式表，
     因此这里显式调用 unpolish/polish 让 QSS 立即生效。
 
+    **但角色没变时不做任何事** ——
+    unpolish/polish/update 是 Qt 里最贵的界面操作之一（要重新解析样式表、
+    重新布局并触发重绘），而视频模式下参数面板是**逐帧**刷新的，
+    每次都重抛光一遍会把主线程吃满。
+
     注意：表格项（QTableWidgetItem）没有 ``setProperty``，
     这种对象请改用 ``setForeground()`` —— 这里对不支持的调用一律忽略，
     不能因为设置个颜色就把整个表格刷崩。
@@ -1115,6 +1085,9 @@ def set_role(widget, role: str) -> None:
     if widget is None:
         return
     try:
+        if widget.property("role") == role:
+            # 角色没变 —— 样式表已经生效，不必重抛光
+            return
         widget.setProperty("role", role)
     except Exception:
         return

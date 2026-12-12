@@ -20,7 +20,6 @@
 """
 import os
 import sys
-import tempfile
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -579,9 +578,9 @@ def _req5():
     shapes = []
     orig_flow = det.compute_optical_flow
 
-    def spy_flow(a, b):
+    def spy_flow(a, b, **kw):
         shapes.append(a.shape)
-        return orig_flow(a, b)
+        return orig_flow(a, b, **kw)
 
     det.compute_optical_flow = spy_flow
     img = (np.random.RandomState(3).rand(1080, 1920, 3) * 255).astype(np.uint8)

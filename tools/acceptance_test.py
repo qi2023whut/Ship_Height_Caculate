@@ -758,7 +758,6 @@ def run_geometry():
 
     def h2_coordinate_roundtrip():
         from Core.measurement.geometry import wcs_to_ccs, ccs_to_ics, ics_to_pcs, pcs_to_ics
-        import inspect
         p = np.array([10.0, 20.0, 30.0])
         pp = (960.0, 540.0)
         ccs = wcs_to_ccs(p)
@@ -842,15 +841,27 @@ def run_ui():
         app_box["win"] = win
         expect(win.tab_widget.count() >= 5, f"选项卡数量异常: {win.tab_widget.count()}")
 
-        # OpenCV 的并行线程数必须被限制为 1。
-        # OpenCV 与 PyTorch 各带一份 Intel OpenMP 运行时，进程内并存会在
-        # OpenCV 第一次创建并行区（非主线程做大图 resize）时直接 abort()，
-        # 表现为进程无任何报错地退出（0xC0000409）——见 Core/utils/cv_runtime.py。
+        # OpenCV 的并行线程数必须与 Core/utils/cv_runtime.py 的配置一致。
+        #
+        # 旧断言是"必须 <= 1"：当时怀疑 OpenCV 与 PyTorch 各带一份
+        # Intel OpenMP 运行时并存，会在第一次创建并行区时 abort（0xC0000409）。
+        # 该原生崩溃后来定位到 matplotlib 的 tight_layout（见
+        # tools/repro_matplotlib_crash.py），与 OpenCV 线程数无关，
+        # 因此线程数已放开到 min(4, 核数)，可用 SHIPHEIGHT_CV_THREADS 覆盖。
+        import os
         import cv2
+        from Core.utils.cv_runtime import DEFAULT_MAX_THREADS, ENV_KEY
         _cv_threads = cv2.getNumThreads()
-        expect(_cv_threads <= 1,
-               f"OpenCV 并行线程数未限制为 1（当前 {_cv_threads}），"
-               f"存在原生层崩溃风险")
+        _expect_threads = DEFAULT_MAX_THREADS
+        _raw = os.environ.get(ENV_KEY, '').strip()
+        if _raw:
+            try:
+                _expect_threads = max(1, int(_raw))
+            except ValueError:
+                pass
+        expect(_cv_threads == _expect_threads,
+               f"OpenCV 并行线程数与配置不符（当前 {_cv_threads}，"
+               f"应为 {_expect_threads}）")
         return f"{win.tab_widget.count()} 个选项卡, OpenCV线程={_cv_threads}"
 
     def i3_tabs_switchable():

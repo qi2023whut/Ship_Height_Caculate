@@ -40,13 +40,67 @@ class SRMethod(Enum):
     REAL_ESRGAN = "real_esrgan"   # Real-ESRGAN（深度学习）
 
 
+def calculate_quality_score(original: np.ndarray, sr: np.ndarray) -> float:
+    """计算超分辨率质量评分（0~1）
+
+    模块级函数：结果对象要**懒算**这个分数，需要能脱离增强器调用。
+    """
+    # 1. 计算梯度信息
+    orig_gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY) \
+        if len(original.shape) == 3 else original
+    sr_gray = cv2.cvtColor(sr, cv2.COLOR_BGR2GRAY) \
+        if len(sr.shape) == 3 else sr
+
+    sr_grad_x = cv2.Sobel(sr_gray, cv2.CV_64F, 1, 0, ksize=3)
+    sr_grad_y = cv2.Sobel(sr_gray, cv2.CV_64F, 0, 1, ksize=3)
+    sr_gradient = np.sqrt(sr_grad_x ** 2 + sr_grad_y ** 2)
+
+    # 重建保真度：把 SR 图缩回原尺寸与原图比 PSNR（20 dB→0，40 dB→1）
+    psnr_score = 0.0
+    if original.shape[:2] != sr.shape[:2]:
+        back = cv2.resize(sr, (original.shape[1], original.shape[0]),
+                          interpolation=cv2.INTER_AREA)
+    else:
+        back = sr
+    if len(original.shape) == 3:
+        back_gray = cv2.cvtColor(back.astype(np.uint8), cv2.COLOR_BGR2GRAY)
+    else:
+        back_gray = back.astype(np.uint8)
+    mse = float(np.mean((back_gray.astype(np.float64) -
+                         orig_gray.astype(np.float64)) ** 2))
+    if mse > 1e-9:
+        psnr = 20.0 * np.log10(255.0 / np.sqrt(mse))
+        psnr_score = float(np.clip((psnr - 20.0) / 20.0, 0.0, 1.0))
+
+    # 细节增益：与双线性放大基线相比的梯度能量比（1.0→0，1.25→1）
+    baseline = cv2.resize(original, (sr.shape[1], sr.shape[0]),
+                          interpolation=cv2.INTER_LINEAR)
+    baseline_gray = cv2.cvtColor(baseline, cv2.COLOR_BGR2GRAY) \
+        if len(original.shape) == 3 else baseline
+    b_gx = cv2.Sobel(baseline_gray, cv2.CV_64F, 1, 0, ksize=3)
+    b_gy = cv2.Sobel(baseline_gray, cv2.CV_64F, 0, 1, ksize=3)
+    base_grad = float(np.mean(np.sqrt(b_gx ** 2 + b_gy ** 2)))
+    detail_score = 0.0
+    if base_grad > 1e-9:
+        ratio = float(np.mean(sr_gradient)) / base_grad
+        detail_score = float(np.clip((ratio - 1.0) / 0.25, 0.0, 1.0))
+
+    quality_score = 0.7 * psnr_score + 0.3 * detail_score
+    return float(quality_score)
+
+
 @dataclass
 class SRResult:
-    """超分辨率结果数据类"""
+    """超分辨率结果数据类
+
+    ``quality_score`` 改成**按需计算**：算它要把 SR 图缩回原尺寸，
+    再跑一遍 PSNR + 梯度（4K 的 SR 结果动辄上千万像素，
+    这一步几百毫秒到几秒），而这个分数全仓库唯一的消费者是一行 print。
+    现在第一次读它时才真的算，调用方（``result.quality_score``）不受影响。
+    """
     sr_image: np.ndarray            # 超分辨率图像
     scale: float                    # 放大倍数
     method: str                     # 使用的方法（必须如实反映实际算法）
-    quality_score: float            # 质量评分
     processing_time: float           # 处理时间（秒）
     original_size: Tuple[int, int]  # 原始图像尺寸
     sr_size: Tuple[int, int]        # 超分辨率图像尺寸
@@ -54,6 +108,18 @@ class SRResult:
     fallback_reason: str = ''       # 降级原因（未使用深度学习模型时说明原因，空串表示未降级）
     backend: str = ''               # 实际推理后端：'onnx' / 'torch' / 'interpolation'
     model_path: str = ''            # 实际使用的权重文件路径
+    _quality_inputs: Optional[Tuple[np.ndarray, np.ndarray]] = None
+    _quality_score: Optional[float] = None
+
+    @property
+    def quality_score(self) -> float:
+        if self._quality_score is None:
+            if self._quality_inputs is None:
+                self._quality_score = 0.0
+            else:
+                original, enhanced = self._quality_inputs
+                self._quality_score = calculate_quality_score(original, enhanced)
+        return self._quality_score
 
 
 class SuperResolutionEnhancer:
@@ -133,19 +199,17 @@ class SuperResolutionEnhancer:
         # 计算处理时间
         processing_time = time.time() - start_time
 
-        # 计算质量评分
-        quality_score = self._calculate_quality_score(img, sr_img)
-
+        # 质量评分**不在这里算**（读的时候再算，见 SRResult.quality_score）
         return SRResult(
             sr_image=sr_img,
             scale=scale,
             method=sr_method,
-            quality_score=quality_score,
             processing_time=processing_time,
             original_size=original_size,
             sr_size=sr_size,
             fallback_reason=fallback_reason,
             backend=backend,
+            _quality_inputs=(img, sr_img),
         )
 
     def _bicubic_upscale(self, img: np.ndarray, scale: float) -> np.ndarray:
@@ -208,68 +272,6 @@ class SuperResolutionEnhancer:
         sr_img = cv2.resize(img, (new_width, new_height), interpolation=interp)
 
         return sr_img, used
-
-    def _calculate_quality_score(self, original: np.ndarray, sr: np.ndarray) -> float:
-        """
-        计算超分辨率质量评分
-
-        :param original: 原始图像
-        :param sr: 超分辨率图像
-        :return: 质量评分 (0-1)
-        """
-        # 1. 计算梯度信息
-        orig_gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY) if len(original.shape) == 3 else original
-        sr_gray = cv2.cvtColor(sr, cv2.COLOR_BGR2GRAY) if len(sr.shape) == 3 else sr
-
-        # 需要将原始图像下采样到与超分辨率图像相同的尺寸进行比较
-        # 这里我们使用梯度信息作为评价指标
-        sr_grad_x = cv2.Sobel(sr_gray, cv2.CV_64F, 1, 0, ksize=3)
-        sr_grad_y = cv2.Sobel(sr_gray, cv2.CV_64F, 0, 1, ksize=3)
-        sr_gradient = np.sqrt(sr_grad_x**2 + sr_grad_y**2)
-
-        # ── 重新定义评分 ──
-        #
-        # 原式用"梯度/对比度相对原图提高了多少"打分，
-        # 可插值类超分本来就不会产生新细节，梯度比 ≈ 1，
-        # 于是 (ratio - 1) * 2 ≈ 0 → **评分恒为 0**，毫无信息量。
-        #
-        # 改成两个有物理意义的分量：
-        #   1) 重建保真度：把 SR 图缩回原尺寸与原图比 PSNR（20 dB→0，40 dB→1）
-        #   2) 细节增益：与双线性放大基线相比的梯度能量比（1.0→0，1.25→1）
-        # 这样 bicubic / lanczos / nearest 能被区分开。
-
-        # (1) 重建保真度
-        psnr_score = 0.0
-        if original.shape[:2] != sr.shape[:2]:
-            back = cv2.resize(sr, (original.shape[1], original.shape[0]),
-                              interpolation=cv2.INTER_AREA)
-        else:
-            back = sr
-        if len(original.shape) == 3:
-            back_gray = cv2.cvtColor(back.astype(np.uint8), cv2.COLOR_BGR2GRAY)
-        else:
-            back_gray = back.astype(np.uint8)
-        mse = float(np.mean((back_gray.astype(np.float64) - orig_gray.astype(np.float64)) ** 2))
-        if mse > 1e-9:
-            psnr = 20.0 * np.log10(255.0 / np.sqrt(mse))
-            psnr_score = float(np.clip((psnr - 20.0) / 20.0, 0.0, 1.0))
-
-        # (2) 细节增益（相对双线性基线）
-        baseline = cv2.resize(original, (sr.shape[1], sr.shape[0]),
-                              interpolation=cv2.INTER_LINEAR)
-        baseline_gray = cv2.cvtColor(baseline, cv2.COLOR_BGR2GRAY) \
-            if len(original.shape) == 3 else baseline
-        b_gx = cv2.Sobel(baseline_gray, cv2.CV_64F, 1, 0, ksize=3)
-        b_gy = cv2.Sobel(baseline_gray, cv2.CV_64F, 0, 1, ksize=3)
-        base_grad = float(np.mean(np.sqrt(b_gx ** 2 + b_gy ** 2)))
-        detail_score = 0.0
-        if base_grad > 1e-9:
-            ratio = float(np.mean(sr_gradient)) / base_grad
-            detail_score = float(np.clip((ratio - 1.0) / 0.25, 0.0, 1.0))
-
-        quality_score = 0.7 * psnr_score + 0.3 * detail_score
-
-        return float(quality_score)
 
     def enhance_batch(self,
                     images: List[np.ndarray],
@@ -1298,18 +1300,17 @@ class DeepLearningSREnhancer:
         if not self.available:
             # ── 诚实的降级路径 ──
             sr_img = self._bicubic_fallback(img, scale)
-            quality = SuperResolutionEnhancer(method='bicubic')._calculate_quality_score(img, sr_img)
             return SRResult(
                 sr_image=sr_img,
                 scale=scale,
                 method='bicubic',
-                quality_score=quality,
                 processing_time=time.time() - start_time,
                 original_size=original_size,
                 sr_size=(sr_img.shape[1], sr_img.shape[0]),
                 fallback_reason=self.reason or '深度学习超分辨率不可用',
                 backend='interpolation',
-                model_path=''
+                model_path='',
+                _quality_inputs=(img, sr_img),
             )
 
         # ── 真实深度学习推理 ──
@@ -1322,19 +1323,17 @@ class DeepLearningSREnhancer:
             interp = cv2.INTER_AREA if scale < self.model_scale else cv2.INTER_CUBIC
             sr_img = cv2.resize(sr_img, (target_w, target_h), interpolation=interp)
 
-        quality = SuperResolutionEnhancer(method='bicubic')._calculate_quality_score(img, sr_img)
-
         return SRResult(
             sr_image=sr_img,
             scale=scale,
             method=self.detected_method or self.method,
-            quality_score=quality,
             processing_time=time.time() - start_time,
             original_size=original_size,
             sr_size=(sr_img.shape[1], sr_img.shape[0]),
             fallback_reason='',
             backend=self.backend,
-            model_path=self.model_path or ''
+            model_path=self.model_path or '',
+            _quality_inputs=(img, sr_img),
         )
 
     @staticmethod

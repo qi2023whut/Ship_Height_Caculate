@@ -41,7 +41,6 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import cv2  # noqa: E402
-import numpy as np  # noqa: E402
 
 from Core.measurement.detector import ShipDetector  # noqa: E402
 from Core.utils.app_paths import find_model_file  # noqa: E402

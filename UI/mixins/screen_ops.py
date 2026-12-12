@@ -1,43 +1,25 @@
 # UI/mixins/screen_ops.py
 """
-屏幕自适应（mixin，第二十九轮需求3 → **第三十一轮需求1 重做**）
+屏幕自适应（mixin）
 
-用户反馈原文（第三十一轮）：
-    "屏幕自动缩放没有处理好，这是个大问题（使用主流软件的处理方式）"
+采用主流软件的处理方式（Chrome / VS Code / Office）：**不做几何缩放**。
 
-第二十九轮的做法
-----------------
-按屏幕可用区域推导一个**几何缩放系数**，与用户滑块相乘：
-屏幕比 1920×1080 大多少，界面就整体放大多少。
-实测下来这正是"没处理好"的根源 —— 在 4K 屏上整个界面被等比放大，
-字号、按钮、间距全都变大一圈，右侧面板被撑得放不下内容，
-而左侧画面区相对反而显得小。
-
-主流软件的做法（第三十一轮起采用）
----------------------------------
-Chrome / VS Code / JetBrains / Office 都不做几何缩放，它们的做法是：
-
-1. **字号与间距固定**（逻辑像素），需要更大更小由用户显式缩放
-   （浏览器式 Ctrl+滚轮 / 界面缩放滑块）；
+1. **字号与间距固定**（逻辑像素），需要更大更小由用户显式缩放；
 2. **窗口铺满**屏幕可用区域（工作区），而不是缩在左上角；
-3. **布局自适应**：多余的空间给可拉伸的部分（这里给画面区），
-   固定宽度的操作面板保持稳定，页面内容用滚动区兜底；
+3. **布局自适应**：多余的空间给可拉伸的部分（画面区），
+   固定宽度的操作面板保持稳定，内容用滚动区兜底；
 4. **物理 DPI** 交给操作系统（Qt 的 ``AA_EnableHighDpiScaling``）。
 
-本文件现在负责三件事：
+本文件负责三件事：
 
 1. :meth:`ScreenOpsMixin._fit_window_to_screen` —— 窗口**铺满**屏幕可用区域；
 2. :meth:`ScreenOpsMixin._on_screen_changed` —— 换屏后重新摆位
-   （**不再重建界面**，因为界面不再随屏幕变化）；
+   （**不重建界面**，界面不再随屏幕变化）；
 3. :meth:`ScreenOpsMixin._apply_screen_scale` —— 保留接口，
-   但"自动缩放"已取消，实际只保证自动缩放恒为 1.0。
-
-"自动缩放"这一层在 :mod:`UI.style` 里被取消
-（``compute_auto_scale`` 恒返回 1.0）。
+   自动缩放恒为 1.0（``UI.style.compute_auto_scale`` 恒返回 1.0）。
 """
 from .common import *  # noqa: F401,F403
-from UI.style import (apply_auto_scale_for_screen, compute_auto_scale,
-                      get_auto_scale, scale_px, set_auto_scale)
+from UI.style import compute_auto_scale, get_auto_scale, set_auto_scale
 
 #: 窗口初始尺寸占屏幕可用区域的比例（第三十一轮：铺满）
 INIT_WINDOW_W_RATIO = 1.0

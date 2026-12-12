@@ -7,19 +7,13 @@
 
 三项误差及其传播：
 
-1. 焦距相对误差 focal_error（量纲 1/1，无量纲）
-       测高公式 H = h·d/f 对焦距成反比，故焦距的相对误差直接等量传递到高度：
-           ΔH_focal = H · focal_error
-
-2. 主点偏移 center_error（单位：像素）
-       主点偏移使像点位置系统性偏移，其对应的物方偏移量为
-           ΔH_center = center_error · d / f_px
-       （d/f_px 即距离 d 处的米/像素比例）
-
-3. 角度误差 angle_error（单位：度）
-       角度误差引起的高度误差按切线关系传播：
-           ΔH_angle = d · tan(θ_err)
-       其中 θ_err 为角度误差（弧度）。
+1. 焦距相对误差 focal_error（无量纲）
+       ΔH_focal = H · focal_error
+   （测高公式对焦距成反比，等量传递）
+2. 主点偏移 center_error（像素）
+       ΔH_center = center_error · d / f_px
+3. 角度误差 angle_error（度）
+       ΔH_angle = d · tan(θ_err)
 
 三项默认全为 0（未标定即无系统误差），但计算路径**真实存在**：
 构造时写入标定残差，estimate_height_error_parts 立即返回非零结果。

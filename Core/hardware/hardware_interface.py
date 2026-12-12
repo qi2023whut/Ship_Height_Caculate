@@ -1,39 +1,44 @@
 # Core/hardware/hardware_interface.py
 """
-硬件接口模块（**接口层已就绪，真实设备驱动待接入**）
+硬件接口模块（**接口层已就绪，真实设备驱动按参考协议实现**）
 
-目的：给将来"接真实硬件做实时测高"预留统一的调用入口。
+目的：给"接真实硬件做实时测高"提供统一的调用入口。
 本项目当前交付形态仍是"图片/视频离线解算"，因此：
 
-* 三类硬件的**接口与调用链已经完整**（连接 → 读数 → 断连 → 状态上报）；
-* 每类硬件都提供 ``simulated`` 模拟实现，可用于联调与自动化测试；
-* ``serial`` / ``network`` 分支按**参考协议**实现（激光测距 ``$DIST,1234.5*M``、
-  网络为纯数字文本、云台为 Pelco-D），接入真实设备时需按厂家协议调整
-  ``get_data()`` 里的解析部分，上层调用无需改动。
-
-支持的硬件类型：
-1. 激光测距仪 - 获取距离
-2. 云台控制器 - 获取角度（pan/tilt）
-3. 相机 - 获取焦距、内参等
-
-参数获取优先级：
-1. 手动输入（最高优先级）
-2. 硬件获取
-3. OCR 识别
-
-使用方法：
-1. 通过 ``get_hardware_manager()`` 拿到全局管理器
-2. ``enable_hardware(HardwareType.LASER_RANGEFINDER, True)`` 打开某类硬件
-3. ``connect_hardware(HardwareType.LASER_RANGEFINDER, interface_type="serial", port="COM3")``
-4. ``get_laser_distance()`` / ``get_ptz_angles()`` / ``get_camera_params()`` 取数
+* 三类硬件的**调用链是完整的**（连接 → 读数 → 断连 → 状态上报）；
+* 每类硬件都提供 ``simulated`` 模拟实现，用于联调与自动化测试
+  （**模拟数据是固定的占位值，不是实测值**，调用方据此提示用户）；
+* ``serial`` / ``network`` 分支按**参考协议**实现：
+  - 激光测距（串口）：``$DIST,1234.5*M``，一行一帧；网络：纯数字文本；
+  - 云台（串口 / 网络）：设备端上报 ``pan,tilt,zoom`` 逗号分隔的文本
+    （**Pelco-D 本身没有位置反馈命令**，角度必须由设备端主动上报）；
+  - 相机：``usb`` 用 OpenCV 打开设备（普通 USB 相机**不提供焦距/内参**，
+    仍需在"参数输入"里手填）；``gige`` 需要 GigE Vision SDK，
+    **当前版本未接入该协议**，连接会明确失败而不是假装成功。
+接入真实设备时若厂家协议不同，只需改 ``get_data()`` 里的解析部分。
+支持的硬件类型：激光测距仪（距离）、云台控制器（pan/tilt）、相机（图像源）。
+距离取值优先级：AIS → OCR → 手动 → 硬件测距（由检测器侧统一调度）。
+使用方法：``get_hardware_manager()`` → ``enable_hardware()`` → ``connect_hardware()``
+→ ``get_laser_distance()`` / ``get_ptz_angles()`` / ``get_camera_params()``。
 """
 
+import socket
 import time
-import math
 from typing import Dict, Optional, Tuple, Any
 from dataclasses import dataclass
 from enum import Enum
 import numpy as np
+
+#: 网络接口的 socket 超时（秒）。
+#:
+#: 必须有超时：socket 默认是**阻塞**的，对端不发数据时 ``recv()``
+#: 会永久挂起调用线程；而 ``HardwareManager.get_all_params()``
+#: 是串行调激光 + 云台 + 相机的，一次挂起整条测量链路。
+#: 0.2 s 足够读完一个设备上报的一行文本，又不至于让界面卡住。
+SOCKET_TIMEOUT_SEC = 0.2
+
+#: socket 连接超时（秒）：连不可达地址时不要等系统默认的两分钟
+SOCKET_CONNECT_TIMEOUT_SEC = 2.0
 
 
 class HardwareType(Enum):
@@ -41,7 +46,6 @@ class HardwareType(Enum):
     LASER_RANGEFINDER = "laser_rangefinder"  # 激光测距仪
     PTZ_CONTROLLER = "ptz_controller"        # 云台控制器
     CAMERA = "camera"                        # 相机
-    GPS_COMPASS = "gps_compass"              # GPS罗经
 
 
 @dataclass
@@ -130,11 +134,14 @@ class LaserRangeFinderInterface(BaseHardwareInterface):
 
             elif self.interface_type == "network":
                 # 网络模式
-                import socket
                 host = kwargs.get('host', '192.168.1.100')
                 port = kwargs.get('port', 9000)
                 self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                # 连接也要超时：连不可达地址时系统默认要等两分钟
+                self.socket.settimeout(SOCKET_CONNECT_TIMEOUT_SEC)
                 self.socket.connect((host, port))
+                # 读超时（见 SOCKET_TIMEOUT_SEC 的说明）
+                self.socket.settimeout(SOCKET_TIMEOUT_SEC)
                 self.status.connected = True
                 self.status.device_name = f"Network Laser ({host}:{port})"
                 self.status.last_update = time.time()
@@ -171,25 +178,30 @@ class LaserRangeFinderInterface(BaseHardwareInterface):
 
         返回格式：
         {
-            'distance': float,  # 距离（米）
-            'quality': float,   # 信号质量（0-1）
-            'timestamp': float  # 时间戳
+            'distance': float,   # 距离（米）
+            'quality': float,    # 信号质量（0-1）
+            'timestamp': float,  # 时间戳
+            'simulated': bool    # True 表示这是**模拟占位值**，不是实测
         }
         """
         if not self.status.connected:
-            return {'distance': None, 'quality': 0.0, 'timestamp': 0.0}
+            return {'distance': None, 'quality': 0.0, 'timestamp': 0.0,
+                    'simulated': False}
 
         try:
             if self.interface_type == "simulated":
-                # 返回模拟数据
+                # 模拟模式：返回**固定的占位距离**，只为打通链路做联调。
+                # 它不是实测值，simulated 标志会一路传到调用方，
+                # 免得被当成真实测距结果写进测量记录。
                 return {
-                    'distance': 1000.0,  # 默认1000米
+                    'distance': 1000.0,  # 固定占位值 1000 m
                     'quality': 1.0,
-                    'timestamp': time.time()
+                    'timestamp': time.time(),
+                    'simulated': True,
                 }
 
             elif self.interface_type == "serial":
-                # 读取串口数据（根据实际设备协议修改）
+                # 读取串口数据（参考协议：$DIST,1234.5*M，一行一帧）
                 if self.serial_port.in_waiting > 0:
                     line = self.serial_port.readline().decode('utf-8').strip()
                     # 解析数据（示例格式：$DIST,1234.5*M）
@@ -198,21 +210,34 @@ class LaserRangeFinderInterface(BaseHardwareInterface):
                         if len(parts) >= 2:
                             distance = float(parts[1])
                             self.status.last_update = time.time()
-                            return {'distance': distance, 'quality': 1.0, 'timestamp': time.time()}
-                return {'distance': None, 'quality': 0.0, 'timestamp': time.time()}
+                            return {'distance': distance, 'quality': 1.0,
+                                    'timestamp': time.time(), 'simulated': False}
+                return {'distance': None, 'quality': 0.0, 'timestamp': time.time(),
+                        'simulated': False}
 
             elif self.interface_type == "network":
-                # 读取网络数据
-                data = self.socket.recv(1024).decode('utf-8')
-                # 解析数据（根据实际协议修改）
+                # 读取网络数据（参考协议：纯数字文本）
+                #
+                # socket 必须有超时：没有超时的话，
+                # 对端不发数据时 recv() 会**永久阻塞**调用线程 ——
+                # 而 HardwareManager.get_all_params() 是串行调激光+云台+相机的，
+                # 一次挂起整条测量链路。
+                self.socket.settimeout(SOCKET_TIMEOUT_SEC)
+                try:
+                    data = self.socket.recv(1024).decode('utf-8')
+                except (socket.timeout, TimeoutError):
+                    return {'distance': None, 'quality': 0.0,
+                            'timestamp': time.time(), 'simulated': False}
                 distance = float(data.strip())
                 self.status.last_update = time.time()
-                return {'distance': distance, 'quality': 1.0, 'timestamp': time.time()}
+                return {'distance': distance, 'quality': 1.0,
+                        'timestamp': time.time(), 'simulated': False}
 
         except Exception as e:
             self.status.error_message = str(e)
 
-        return {'distance': None, 'quality': 0.0, 'timestamp': time.time()}
+        return {'distance': None, 'quality': 0.0, 'timestamp': time.time(),
+                'simulated': False}
 
     def get_distance(self) -> Optional[float]:
         """获取距离值（便捷方法）"""
@@ -225,9 +250,13 @@ class PTZControllerInterface(BaseHardwareInterface):
     云台控制器接口
 
     支持的接口类型：
-    - serial: 串口通信（Pelco-D协议）
-    - network: 网络接口
-    - simulated: 模拟数据
+    - serial: 串口通信（读取设备上报的 ``pan,tilt,zoom`` 文本）
+    - network: 网络接口（同上）
+    - simulated: 模拟数据（固定占位值，非实测）
+
+    注意：Pelco-D 协议**没有位置反馈命令**，角度拿不到"读"回来的办法，
+    必须由设备端主动上报。因此这里不做 Pelco-D 帧解析，
+    只按"上报文本"协议读取；厂家协议不同时改 ``_parse_report()`` 即可。
     """
 
     def __init__(self, interface_type: str = "simulated"):
@@ -262,11 +291,14 @@ class PTZControllerInterface(BaseHardwareInterface):
                 return True
 
             elif self.interface_type == "network":
-                import socket
                 host = kwargs.get('host', '192.168.1.101')
                 port = kwargs.get('port', 9001)
                 self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                # 连接也要超时：连不可达地址时系统默认要等两分钟
+                self.socket.settimeout(SOCKET_CONNECT_TIMEOUT_SEC)
                 self.socket.connect((host, port))
+                # 读超时（见 SOCKET_TIMEOUT_SEC 的说明）
+                self.socket.settimeout(SOCKET_TIMEOUT_SEC)
                 self.status.connected = True
                 self.status.device_name = f"Network PTZ ({host}:{port})"
                 self.status.last_update = time.time()
@@ -302,14 +334,20 @@ class PTZControllerInterface(BaseHardwareInterface):
 
         返回格式：
         {
-            'pan': float,    # 水平角度（度）
-            'tilt': float,   # 俯仰角度（度）
-            'zoom': float,   # 变倍
-            'timestamp': float
+            'pan': float,     # 水平角度（度）
+            'tilt': float,    # 俯仰角度（度）
+            'zoom': float,    # 变倍
+            'timestamp': float,
+            'simulated': bool # True 表示模拟占位值
         }
+
+        真实设备的取数方式：读取设备端**主动上报**的文本，
+        格式为 ``pan,tilt,zoom``（逗号分隔，角度单位为度）。
+        读不到或格式不对时返回 None 并写明原因 —— 不返回 0 之类的假值。
         """
         if not self.status.connected:
-            return {'pan': None, 'tilt': None, 'zoom': None, 'timestamp': 0.0}
+            return {'pan': None, 'tilt': None, 'zoom': None, 'timestamp': 0.0,
+                    'simulated': False}
 
         try:
             if self.interface_type == "simulated":
@@ -317,26 +355,58 @@ class PTZControllerInterface(BaseHardwareInterface):
                     'pan': 0.0,
                     'tilt': 0.0,
                     'zoom': 1.0,
-                    'timestamp': time.time()
+                    'timestamp': time.time(),
+                    'simulated': True,
                 }
 
             elif self.interface_type == "serial":
-                # Pelco-D协议查询（示例）
+                text = ''
                 if self.serial_port.in_waiting > 0:
-                    data = self.serial_port.read(8)
-                    # 解析数据
-                    pass
-                return {'pan': None, 'tilt': None, 'zoom': None, 'timestamp': time.time()}
+                    text = self.serial_port.readline().decode('utf-8',
+                                                             errors='ignore').strip()
+                return self._parse_report(text)
 
             elif self.interface_type == "network":
-                data = self.socket.recv(1024).decode('utf-8')
-                # 解析数据
-                return {'pan': 0.0, 'tilt': 0.0, 'zoom': 1.0, 'timestamp': time.time()}
+                # 同上：必须有超时，否则对端不发数据就永久阻塞
+                self.socket.settimeout(SOCKET_TIMEOUT_SEC)
+                try:
+                    text = self.socket.recv(1024).decode('utf-8',
+                                                        errors='ignore').strip()
+                except (socket.timeout, TimeoutError):
+                    text = ''
+                return self._parse_report(text)
 
         except Exception as e:
             self.status.error_message = str(e)
 
-        return {'pan': None, 'tilt': None, 'zoom': None, 'timestamp': time.time()}
+        return {'pan': None, 'tilt': None, 'zoom': None, 'timestamp': time.time(),
+                'simulated': False}
+
+    def _parse_report(self, text: str) -> Dict[str, Any]:
+        """解析设备上报的 ``pan,tilt,zoom`` 文本；解析不了就如实返回 None"""
+        empty = {'pan': None, 'tilt': None, 'zoom': None,
+                 'timestamp': time.time(), 'simulated': False}
+        if not text:
+            self.status.error_message = (
+                "未收到云台角度上报（设备需主动上报 pan,tilt,zoom）")
+            return empty
+        parts = [p.strip() for p in text.replace(';', ',').split(',')]
+        if len(parts) < 2:
+            self.status.error_message = (
+                f"云台上报格式无法识别: {text!r}（应为 pan,tilt,zoom）")
+            return empty
+        try:
+            pan = float(parts[0])
+            tilt = float(parts[1])
+            zoom = float(parts[2]) if len(parts) > 2 and parts[2] else None
+        except ValueError:
+            self.status.error_message = (
+                f"云台上报包含非数值: {text!r}（应为 pan,tilt,zoom）")
+            return empty
+        self.status.last_update = time.time()
+        self.status.error_message = ''
+        return {'pan': pan, 'tilt': tilt, 'zoom': zoom,
+                'timestamp': time.time(), 'simulated': False}
 
     def get_pan_tilt(self) -> Tuple[Optional[float], Optional[float]]:
         """获取云台角度（便捷方法）"""
@@ -352,11 +422,19 @@ class CameraInterface(BaseHardwareInterface):
     - 焦距
     - 内参矩阵
     - 畸变系数
+
+    现状：
+    - ``simulated``：返回固定的占位内参，仅用于联调；
+    - ``usb``：用 OpenCV **真实打开**设备，但普通 USB 相机**不提供焦距/内参**，
+      所以 ``get_data()`` 拿不到内参，需要在"参数输入"里手填；
+    - ``gige``：**未接入** GigE Vision 协议（需要厂商 SDK），
+      连接会明确失败并说明原因，而不是假装连上。
     """
 
     def __init__(self, interface_type: str = "simulated"):
         super().__init__(HardwareType.CAMERA)
         self.interface_type = interface_type
+        self.capture = None
 
     def connect(self, **kwargs) -> bool:
         """
@@ -370,24 +448,39 @@ class CameraInterface(BaseHardwareInterface):
                 self.status.connected = True
                 self.status.device_name = "Simulated Camera"
                 self.status.last_update = time.time()
+                self.status.error_message = ''
                 print("[硬件接口] 相机: 模拟模式已连接")
                 return True
 
             elif self.interface_type == "gige":
-                # GigE Vision相机
-                # 需要安装 GigE Vision SDK
                 camera_ip = kwargs.get('camera_ip', '192.168.1.100')
-                self.status.connected = True
-                self.status.device_name = f"GigE Camera ({camera_ip})"
-                self.status.last_update = time.time()
-                return True
+                self.status.connected = False
+                self.status.device_name = ""
+                self.status.error_message = (
+                    f"GigE 相机({camera_ip}) 需要 GigE Vision SDK，"
+                    "当前版本未接入该协议；请改用 USB 相机或模拟模式")
+                print(f"[硬件接口] 相机: {self.status.error_message}")
+                return False
 
             elif self.interface_type == "usb":
-                # USB相机
+                import cv2
                 camera_id = kwargs.get('camera_id', 0)
+                cap = cv2.VideoCapture(camera_id)
+                if not cap.isOpened():
+                    cap.release()
+                    self.status.connected = False
+                    self.status.device_name = ""
+                    self.status.error_message = (
+                        f"USB 相机({camera_id}) 打开失败："
+                        "设备不存在、被占用或权限不足")
+                    print(f"[硬件接口] 相机: {self.status.error_message}")
+                    return False
+                self.capture = cap
                 self.status.connected = True
                 self.status.device_name = f"USB Camera ({camera_id})"
                 self.status.last_update = time.time()
+                self.status.error_message = ''
+                print(f"[硬件接口] 相机: 已打开 USB 相机 {camera_id}")
                 return True
 
             else:
@@ -402,6 +495,12 @@ class CameraInterface(BaseHardwareInterface):
 
     def disconnect(self) -> bool:
         """断开相机连接"""
+        if self.capture is not None:
+            try:
+                self.capture.release()
+            except Exception:
+                pass
+            self.capture = None
         self.status.connected = False
         print("[硬件接口] 相机: 已断开连接")
         return True
@@ -418,6 +517,9 @@ class CameraInterface(BaseHardwareInterface):
             'dist_coeffs': np.ndarray, # 畸变系数
             'timestamp': float
         }
+
+        只有 ``simulated`` 能给出内参；真实 USB 相机不提供这些信息，
+        返回 None 并在 ``status.error_message`` 里说明原因。
         """
         if not self.status.connected:
             return {
@@ -438,7 +540,16 @@ class CameraInterface(BaseHardwareInterface):
                     'timestamp': time.time()
                 }
 
-            # 其他接口类型需要实现实际的获取逻辑
+            if self.interface_type == "usb":
+                self.status.error_message = (
+                    "USB 相机不提供焦距/内参，请在「参数输入」中手动填写")
+                return {
+                    'focal_length': None,
+                    'fov_horizontal': None,
+                    'K': None,
+                    'dist_coeffs': None,
+                    'timestamp': time.time()
+                }
 
         except Exception as e:
             self.status.error_message = str(e)
@@ -456,12 +567,11 @@ class HardwareManager:
     """
     硬件管理器
 
-    统一管理所有硬件接口，提供统一的参数获取接口
+    统一管理所有硬件接口，提供统一的参数获取接口。
 
-    使用优先级：
-    1. 手动输入（最高）
-    2. 硬件获取
-    3. OCR识别（最低）
+    距离的优先级（AIS → OCR → 手动 → 硬件）在**检测器侧**统一调度
+    （``Core/measurement/detector.py`` 的 ``laser_distance_source``），
+    本管理器只负责"硬件读数"这一件事，不再维护一份手动参数。
     """
 
     def __init__(self):
@@ -470,23 +580,10 @@ class HardwareManager:
         self.ptz_interface = PTZControllerInterface(interface_type="simulated")
         self.camera_interface = CameraInterface(interface_type="simulated")
 
-        # 手动输入参数（最高优先级）
-        self.manual_params: Dict[str, Any] = {}
-
         # 硬件使能开关
         self.use_hardware_laser = False
         self.use_hardware_ptz = False
         self.use_hardware_camera = False
-
-    def set_manual_params(self, params: Dict[str, Any]):
-        """设置手动参数"""
-        self.manual_params.update(params)
-        print(f"[硬件管理器] 手动参数已更新: {list(params.keys())}")
-
-    def clear_manual_params(self):
-        """清除手动参数"""
-        self.manual_params.clear()
-        print("[硬件管理器] 手动参数已清除")
 
     def enable_hardware(self, hardware_type: HardwareType, enable: bool = True):
         """启用/禁用指定硬件"""
@@ -526,20 +623,22 @@ class HardwareManager:
         self.disconnect_hardware(HardwareType.CAMERA)
         print("[硬件管理器] 所有硬件已断开")
 
+    def laser_source_label(self) -> str:
+        """当前激光距离来源的文字说明（区分实测与模拟）"""
+        iface = self.laser_interface
+        if iface.interface_type == 'simulated':
+            return '模拟激光测距仪（固定占位值，非实测）'
+        if iface.interface_type == 'serial':
+            port = getattr(iface.serial_port, 'port', '') if iface.serial_port else ''
+            return f'串口激光测距仪({port})'
+        if iface.interface_type == 'network':
+            return f'网络激光测距仪({iface.status.device_name})'
+        return '未知来源'
+
     def get_laser_distance(self) -> Optional[float]:
         """
-        获取激光测距距离
-
-        优先级：
-        1. 手动输入（manual_params['laser_distance']）
-        2. 硬件获取（如果启用）
-        3. None
+        获取激光测距距离（仅在硬件已启用且已连接时返回，否则 None）
         """
-        # 1. 手动输入优先
-        if 'laser_distance' in self.manual_params:
-            return self.manual_params['laser_distance']
-
-        # 2. 硬件获取
         if self.use_hardware_laser and self.laser_interface.is_connected():
             return self.laser_interface.get_distance()
 
@@ -549,18 +648,8 @@ class HardwareManager:
         """
         获取云台角度（pan, tilt）
 
-        优先级：
-        1. 手动输入
-        2. 硬件获取
-        3. None
+        硬件没启用、没连上、或设备没上报角度时返回 (None, None)。
         """
-        # 1. 手动输入优先
-        pan = self.manual_params.get('pan_deg')
-        tilt = self.manual_params.get('tilt_deg')
-        if pan is not None and tilt is not None:
-            return pan, tilt
-
-        # 2. 硬件获取
         if self.use_hardware_ptz and self.ptz_interface.is_connected():
             return self.ptz_interface.get_pan_tilt()
 
@@ -568,38 +657,23 @@ class HardwareManager:
 
     def get_camera_params(self) -> Dict[str, Any]:
         """
-        获取相机参数
+        获取相机参数（焦距 / 视场角 / 内参 / 畸变）
 
-        优先级：
-        1. 手动输入
-        2. 硬件获取
-        3. None
+        硬件没启用或没连上时返回空字典。
+        只有"模拟相机"能给出内参；真实 USB 相机拿不到内参（返回空）。
         """
         result = {}
 
-        # 1. 手动输入优先
-        manual_focal = self.manual_params.get('f_mm')
-        manual_fov = self.manual_params.get('fov_w_deg')
-        manual_zoom = self.manual_params.get('zoom_ratio')
-
-        if manual_focal:
-            result['f_mm'] = manual_focal
-        if manual_fov:
-            result['fov_w_deg'] = manual_fov
-        if manual_zoom:
-            result['zoom_ratio'] = manual_zoom
-
-        # 2. 硬件获取（补充未手动设置的参数）
         if self.use_hardware_camera and self.camera_interface.is_connected():
             hw_data = self.camera_interface.get_data()
 
-            if 'f_mm' not in result and hw_data.get('focal_length'):
+            if hw_data.get('focal_length'):
                 result['f_mm'] = hw_data['focal_length']
-            if 'fov_w_deg' not in result and hw_data.get('fov_horizontal'):
+            if hw_data.get('fov_horizontal'):
                 result['fov_w_deg'] = hw_data['fov_horizontal']
-            if 'K' not in result and hw_data.get('K') is not None:
+            if hw_data.get('K') is not None:
                 result['K'] = hw_data['K']
-            if 'dist_coeffs' not in result and hw_data.get('dist_coeffs') is not None:
+            if hw_data.get('dist_coeffs') is not None:
                 result['dist_coeffs'] = hw_data['dist_coeffs']
 
         return result
@@ -677,30 +751,13 @@ if __name__ == "__main__":
     manager.enable_hardware(HardwareType.CAMERA, True)
 
     # 测试参数获取
-    print("\n3. 测试参数获取（无手动参数）")
+    print("\n3. 测试参数获取（模拟模式）")
     params = manager.get_all_params()
     print(f"   获取参数: {params}")
-
-    # 测试手动参数
-    print("\n4. 测试手动参数设置")
-    manager.set_manual_params({
-        'laser_distance': 1500.0,
-        'pan_deg': 45.0,
-        'tilt_deg': 10.0,
-        'f_mm': 50.0,
-        'fov_w_deg': 20.0
-    })
-    params = manager.get_all_params()
-    print(f"   获取参数: {params}")
-
-    # 测试清除手动参数
-    print("\n5. 测试清除手动参数")
-    manager.clear_manual_params()
-    params = manager.get_all_params()
-    print(f"   获取参数: {params}")
+    print(f"   距离来源: {manager.laser_source_label()}")
 
     # 断开硬件
-    print("\n6. 断开硬件")
+    print("\n4. 断开硬件")
     manager.disconnect_all()
 
     print("\n测试完成!")

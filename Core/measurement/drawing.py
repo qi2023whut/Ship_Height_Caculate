@@ -5,32 +5,18 @@
 把绘制逻辑从检测器里拆出来，让检测器只关心算法。
 所有函数都是模块级函数，无状态。
 
-**设计规范**
+**设计规范**（按"测量仪器 + macOS 视觉语言"）
 
-这一层是用户真正盯着看的东西，按"测量仪器 + macOS 视觉语言"来做：
-
-1. **文字用 PIL 渲染，不用 OpenCV 的 Hershey 字体**
-   Hershey 字体**根本不支持中文**（画出来是乱码方块），而且是 1970 年代的点阵风格，
-   和界面其它部分的字体完全对不上。PIL + 微软雅黑可以渲染中英文混排、
-   带抗锯齿、字重可控，和 Qt 界面里的字体是同一套字形，观感统一。
-
-2. **标签是"玻璃卡片"，不是实心色块**
-   实心高饱和色块（大面积 HSV 彩虹色）在实景照片上非常刺眼、也盖住了船体。
-   改成半透明深色圆角卡片 + 左侧 3px 身份色条 + 白色文字，
-   信息层级清楚，画面本身仍然可读。
-
-3. **颜色是受控调色板，不是 HSV 彩虹**
-   原来的 ``_ship_color`` 用色相环取色，相邻航迹的颜色经常撞在一起，
-   而且明度不一致（有的深、有的浅）。改成固定的 macOS 语义色板，
-   相邻航迹色相拉开、明度一致，且对色觉障碍友好。
-
-4. **高度用工程标注的方式画**
-   垂直尺寸线 + 两端箭头 + 上下延伸线 + 数值标签 ——
-   这是机械制图里标尺寸的做法，一眼就能看出"量的是哪一段"。
-
-5. **航迹尾迹只画最近若干条**
-   全部画出来会变成一团乱麻。默认只保留最近 ``max_trails`` 条航迹、
-   每条 ``max_points`` 个历史点，并且越旧越淡。
+1. **文字用 PIL 渲染，不用 OpenCV 的 Hershey 字体** ——
+   Hershey 不支持中文（乱码方块），PIL + 微软雅黑能与 Qt 界面同一套字形；
+2. **标签是"玻璃卡片"，不是实心色块** ——
+   半透明深色圆角卡片 + 左侧 3px 身份色条 + 白色文字；
+3. **颜色是受控调色板，不是 HSV 彩虹** ——
+   相邻航迹色相拉开、明度一致，且对色觉障碍友好；
+4. **高度用工程标注的方式画** ——
+   垂直尺寸线 + 两端箭头 + 延伸线 + 数值标签，一眼看出"量的是哪一段"；
+5. **航迹尾迹只画最近若干条** ——
+   默认保留最近 ``max_trails`` 条航迹、每条 ``max_points`` 个点，越旧越淡。
 """
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -1518,27 +1504,41 @@ def draw_segmentation_overlay(img: np.ndarray,
         if (mh, mw) != (H, W):
             m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
 
-        sel = m > 0
-        if not sel.any():
+        # 只在掩膜的**外接矩形**内做混合。
+        #
+        # 以前是对整幅 1920x1080 做布尔索引（img[sel]），
+        # numpy 的布尔索引会把整个图扫一遍并分配一份 float32 中间结果 ——
+        # 实测单帧 ~16 ms，是绘制环节里最大的一块开销。
+        # 而掩膜只覆盖船体那一小块（外接矩形通常不到全图的 10%），
+        # 限定到矩形后开销降一个数量级。
+        ys = np.flatnonzero(m.any(axis=1))
+        if ys.size == 0:
             return False
+        xs = np.flatnonzero(m.any(axis=0))
+        y0, y1 = int(ys[0]), int(ys[-1]) + 1
+        x0, x1 = int(xs[0]), int(xs[-1]) + 1
+
+        sub_m = m[y0:y1, x0:x1]
+        sub_img = img[y0:y1, x0:x1]
 
         # 直接在 BGR 上做 alpha 混合（比走 PIL 更快，掩膜是整块区域）
         #
         # alpha 从 0.20 提到 0.42：早先的 20% 叠色在明亮天空和浅色船壳上
         # 几乎看不出来，用户反馈"分割情况看不清楚"。42% 能明显改变
         # 像素颜色，又不至于把船体纹理完全盖住。
-        region = img[sel].astype(np.float32)
+        sel = sub_m > 0
+        region = sub_img[sel].astype(np.float32)
         tint = np.array(color, dtype=np.float32)
-        img[sel] = (tint * alpha + region * (1.0 - alpha)).astype(np.uint8)
+        sub_img[sel] = (tint * alpha + region * (1.0 - alpha)).astype(np.uint8)
 
         # 再描一圈**高亮轮廓**：填色说明"这块被认出来了"，轮廓说明
         # "边界在哪"。两者一起才看得出分割贴合桅杆顶还是只框了个方块。
-        edge_mask = cv2.morphologyEx(m, cv2.MORPH_GRADIENT,
+        edge_mask = cv2.morphologyEx(sub_m, cv2.MORPH_GRADIENT,
                                      np.ones((3, 3), np.uint8))
         edge_sel = edge_mask > 0
         if edge_sel.any():
             edge_color = tuple(int(min(255, c * 1.45)) for c in color)
-            img[edge_sel] = edge_color
+            sub_img[edge_sel] = edge_color
         return True
     except Exception:
         return False

@@ -2,44 +2,23 @@
 """
 高度测量误差改正总控
 
-交底书步骤 F3 终式：
-    H = (h + e1 + e2) · d / f
-
-其中：
-    h  — 像素高度（检测/分割得到的上下边缘之差）
+交底书步骤 F3 终式：H = (h + e1 + e2) · d / f
+    h — 像素高度（检测/分割得到的上下边缘之差）
     e1 — 边缘误差（分割精化带来的上下边缘修正）
-    e2 — 姿态误差（船舶姿态 + 透视）
-    d  — 激光测距距离（米）
-    f  — 焦距（像素）
+    e2 — 姿态误差（船舶姿态 + 透视）；d — 激光测距距离（米）；f — 焦距（像素）
 
-实现说明：
-本模块内部以**米**为单位做累加，这与终式完全等价——
-因为 h·d/f 就是未改正的高度，而 (h+Σe)·d/f = h·d/f + Σe·d/f，
-只要把各项误差统一折算成米即可，数值上更稳（避免像素↔米来回换算的累积误差）。
-同时对外**同时给出**像素量与米量两套数值，便于与交底书逐项对照。
+内部以**米**为单位做累加（与终式等价：Σe·d/f），避免像素↔米来回换算的累积误差；对外**同时给出**像素量与米量两套数值，便于与交底书逐项对照。
 
-改正项的边界（工程要求）：
-    只保留两项**参与测高改正**的量：
-        1) 边缘改正 e1（轮廓检测 + 光流水线精化上下边缘）
-        2) 姿态改正 e2（观测平台姿态变化的几何改正 1/cosθ）
-    相机倾角（透视）与镜头畸变已整体移除：本项目不做畸变标定，
-    也不做基于经验常数的改正 —— 保留只会给高度引入来源不明的系统偏差。
-    环境误差与系统误差**只做不确定度评估与展示**，不进入改正求和。
+改正项的边界（工程要求）：只保留两项**参与测高改正**的量 ——
+边缘改正 e1（轮廓检测 + 光流水线精化上下边缘）与姿态改正 e2
+（观测平台姿态变化的几何改正 1/cosθ）。相机倾角（透视）与镜头畸变已整体
+移除：本项目不做畸变标定，也不做基于经验常数的改正。
+环境误差与系统误差**只做不确定度评估与展示**，不进入改正求和。
 
-e1 的符号推导（重要，改动前务必读完）：
-    分割模块的符号约定（见 Core/segmentation/types.py）：
-        delta_h_up   = y_top      - bbox_top    （负 = 真实顶比框顶高）
-        delta_h_down = bbox_bottom - y_bottom   （正 = 真实水线在框内更高）
-        Δh_edge = delta_h_up + delta_h_down
-    于是
-        Δh_edge = (y_top - bbox_top) + (bbox_bottom - y_bottom)
-                = (bbox_bottom - bbox_top) - (y_bottom - y_top)
-                = h_bbox - h_refined
-    即 Δh_edge 是"框高 − 精化高"，精化高 = h_bbox - Δh_edge。
-    本模块统一使用"**要加到像素高度上的修正量**"作为 e1 的符号约定：
+e1 的符号（改动前务必读完）：分割模块给出 Δh_edge = h_bbox − h_refined
+（见 Core/segmentation/types.py），本模块的 e1 约定是"**要加到像素高度上的修正量**"：
         e1_px = h_refined - h_bbox = -Δh_edge
-    所以从分割结果取 e1 必须取 **-Δh_edge**（现有实现正确，已用单元自测验证）。
-    参数直给路径 params['edge_error_px'] 采用同一约定（精化高 − 框高）。
+    从分割结果取 e1 必须取 **-Δh_edge**；params['edge_error_px'] 同一约定（精化高 − 框高）。
 """
 import math
 from typing import Any, Dict, List, Optional, Tuple
@@ -50,7 +29,7 @@ from .attitude import ShipAttitudeErrorCorrector
 from .environment import EnvironmentalErrorCorrector
 from .random_error import RandomErrorCorrector
 from .systematic import SystematicErrorCorrector
-from ..tracking.signal_filters import RobustHeightFilter, RobustTrendFilter
+from ..tracking.signal_filters import RobustHeightFilter
 
 
 def _as_float(value) -> Optional[float]:
@@ -69,33 +48,20 @@ class HeightErrorCorrector:
     def __init__(self):
         # ── 随机误差改正器（第二十六轮）──────────────────────────────
         #
-        # 两条通路：
-        #   random_corrector      —— 窗口=1（恒等），供**没有航迹**的
-        #                           单帧场景使用，保持原有行为不变；
-        #   track_random_corrector —— 分航迹的**稳健中位数**滤波，
-        #                           用于视频链路的逐帧测高。
-        #
-        # 为什么必须是稳健的：移动平均对单点粗差毫无抵抗力 ——
-        # 一个失效帧会把后面几帧的平均值一起拖偏，
-        # 时序曲线上就出现"单点崩溃 + 后续整体偏移"（B 组症状）。
+        # 两条通路：``random_corrector``（窗口=1 恒等，供**没有航迹**的
+        # 单帧场景，行为不变）与 ``track_random_corrector``
+        # （分航迹的**稳健中位数**滤波，用于视频链路的逐帧测高）。
+        # 为什么必须稳健：移动平均对单点粗差毫无抵抗力 —— 一个失效帧会
+        # 把后面几帧的平均值一起拖偏（"单点崩溃 + 后续整体偏移"，B 组症状）；
         # 中位数 + 离群拒绝对单点粗差免疫。
         self.random_corrector = RandomErrorCorrector(window_size=1)
         # 第三十一轮（需求2）：视频链路的高度滤波链整体换掉。
-        #
-        # 第三十轮的链是"稳健中位数窗(7) → Hampel(7) → 局部线性(5)"，
-        # 实测**更不稳定**（用户："高度计算时的稳定性，更差了"）。病因：
-        # Hampel 看到的是中位数窗的**阶梯**输出，阶梯的 MAD ≈ 0 →
-        # 离群容差退化到下限 → **真实的台阶变化被判成离群** →
-        # "先冻住、再跳一下"，正是用户看到的台阶感。
-        #
-        # 现在的链是（见 :class:`Core.tracking.signal_filters.RobustHeightFilter`）：
+        # 第三十轮的链"稳健中位数窗(7) → Hampel(7) → 局部线性(5)"实测**更不稳定**
+        # （用户："高度计算时的稳定性，更差了"）。病因：Hampel 看到的是中位数窗
+        # 的**阶梯**输出，阶梯的 MAD ≈ 0 → 离群容差退化 → **真实台阶被判成离群**
+        # → "先冻住、再跳一下"。现在的链（见 RobustHeightFilter）：
         #   原始高度 → Hampel(看原始) → 稳健局部线性(7) → 中位(3) → 自适应限速
-        #
-        # 下面这个 ``track_height_stats`` **不再参与输出**，
-        # 只作为"随机误差统计"的参照：它是一个**纯移动平均**窗口，
-        # 记录该航迹最近若干帧原始高度的均值与瞬时偏差，
-        # 供不确定度评估与界面展示使用（不做离群拒绝，
-        # 因此不会冻结、也不会强制重同步而跳变）。
+        # ``track_height_stats`` **不再参与输出**，只作"随机误差统计"的参照。
         self.track_height_stats = RandomErrorCorrector(
             window_size=7, robust=False)
         self.random_window_size = 7
@@ -143,12 +109,9 @@ class HeightErrorCorrector:
         self._last_bbox: Tuple[int, int, int, int] = (0, 0, 0, 0)
         self._last_raw_height: float = 0.0
 
-        # 误差改正开关
-        #
-        # 按工程要求，**只保留两项改正**：
+        # 误差改正开关：按工程要求**只保留两项改正** ——
         #   1) 边缘改正（轮廓检测 + 光流水线精化上下边缘）
         #   2) 姿态改正（观测平台姿态变化的几何改正 1/cosθ）
-        #
         # 相机倾角（透视）与镜头畸变已整体移除：两者的实现都依赖写死的
         # 经验常数（倾角 -0.3°/-0.2°/-0.1°，畸变 k1=-0.02、p1=-0.005），
         # 与实际相机标定无关，保留只会给高度引入稳定的系统偏差。
@@ -243,16 +206,12 @@ class HeightErrorCorrector:
         e1_px = 0.0
         already_applied = bool(params.get('edge_correction_applied', False))
         #
-        # 新链路约定（重要）：
-        #   调用方传入的 raw_height 必须是**检测框直接测得**的高度（未做任何改正），
-        #   并同时给出 height_before_edge_m / height_after_edge_m：
-        #       height_before_edge_m = 检测框上下边缘测得的高度
-        #       height_after_edge_m  = 精化后上下边缘测得的高度
-        #   于是 e1 = after − before 就是边缘精化带来的**真实米制变化**，
-        #   改正后高度 = after + e2。
-        #   这样"改正前/改正后"两列才有意义，数据库里不再恒等。
-        #
-        #   老调用方（不提供这两个量）保持旧行为：e1 = e1_px · d/f 直接累加。
+        # 新链路约定（重要）：调用方传入的 raw_height 必须是**检测框直接
+        # 测得**的高度（未做任何改正），并同时给出 height_before_edge_m /
+        # height_after_edge_m，于是 e1 = after − before 就是边缘精化带来的
+        # **真实米制变化**，改正后高度 = after + e2。这样"改正前/改正后"
+        # 两列才有意义，数据库里不再恒等。
+        # 老调用方（不提供这两个量）保持旧行为：e1 = e1_px · d/f 直接累加。
         #
         height_before = _as_float(params.get('height_before_edge_m'))
         height_after = _as_float(params.get('height_after_edge_m'))
@@ -320,12 +279,9 @@ class HeightErrorCorrector:
         # 有航迹号 → 走**分航迹的稳健高度滤波链**（视频链路）：
         #   原始高度 → Hampel(原始) → 稳健局部线性(7) → 中位(3) → 自适应限速
         # 没有航迹号（单帧图片等）→ 沿用窗口=1 的恒等通路，行为不变。
-        #
-        # 第三十一轮（需求2）换链的缘由：第三十轮那条链把 Hampel 放在
-        # **中位数窗之后**，Hampel 看到的是阶梯序列（容差退化），
-        # 于是真实台阶被误判成离群 → "先冻住、再跳一下" → 稳定性更差。
-        # 现在 Hampel 直接看原始信号，台阶交给"内点时间中位数 + 领先 1 帧"
-        # 的稳健局部线性跟随，残余微跳由中位(3)与自适应限速收拾。
+        # 换链的缘由：第三十轮那条链把 Hampel 放在**中位数窗之后**（看到阶梯
+        # 序列 → 容差退化 → 真实台阶被误判成离群 → "先冻住、再跳一下"）。
+        # 现在 Hampel 直接看原始信号，台阶交给稳健局部线性跟随。
         random_errors = {}
         track_key = params.get('track_id')
         if self.enable_random:

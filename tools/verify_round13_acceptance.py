@@ -273,7 +273,7 @@ check('每一项整体 nowrap（「标签：数值」不会被拆到两行）',
       all("<span style='white-space: nowrap;'>" in r for r in _rows), '')
 
 # ======================================================================
-section('D. 用户数据从 C 盘搬进项目内')
+section('D. 用户数据放在项目内（不做旧目录搬迁）')
 
 from Core.utils import app_paths as _ap  # noqa: E402
 
@@ -285,57 +285,9 @@ check('用户数据目录在项目内的存储根下',
       _user_root)
 check('用户数据目录不再是 %APPDATA%',
       'APPDATA' not in _user_root.upper())
-check('旧版目录仍然是 %APPDATA%\\ShipHeight',
-      os.path.basename(_ap.get_legacy_user_data_root()) == 'ShipHeight',
-      _ap.get_legacy_user_data_root())
-
-# ---- 一次性迁移：用临时目录模拟旧位置 ----
-# 真实的新位置（项目内 DataBase/user/）里已经有用户自己的文件了，
-# 这里把新位置临时指向一个空目录，才能验证"搬过来"的逻辑。
-_old_appdata = os.environ.get('APPDATA', '')
-_tmp2 = tempfile.mkdtemp(prefix='ship_round13_appdata_')
-_tmp_target = tempfile.mkdtemp(prefix='ship_round13_target_')
-os.environ['APPDATA'] = _tmp2
-_real_user_root = _ap.get_user_data_root
-_ap.get_user_data_root = lambda: _tmp_target
-try:
-    _legacy = _ap.get_legacy_user_data_root()
-    os.makedirs(_legacy, exist_ok=True)
-    with open(os.path.join(_legacy, 'preferences.json'), 'w',
-              encoding='utf-8') as _fh:
-        _fh.write('{"theme": "dark"}')
-    with open(os.path.join(_legacy, 'bridge_alert_config.json'), 'w',
-              encoding='utf-8') as _fh:
-        _fh.write('{"enabled": true}')
-
-    _target = _tmp_target
-    _moved = _ap.migrate_legacy_user_data()
-    check('旧文件被搬到新位置',
-          'preferences.json' in _moved and 'bridge_alert_config.json' in _moved,
-          str(_moved))
-    check('新位置确实有了这两个文件',
-          os.path.exists(os.path.join(_target, 'preferences.json'))
-          and os.path.exists(os.path.join(_target,
-                                          'bridge_alert_config.json')))
-    with open(os.path.join(_target, 'preferences.json'),
-              encoding='utf-8') as _fh:
-        check('搬过来的文件内容完好', 'dark' in _fh.read())
-    # 目标已存在时不覆盖
-    with open(os.path.join(_target, 'preferences.json'), 'w',
-              encoding='utf-8') as _fh:
-        _fh.write('{"theme": "light"}')
-    _again = _ap.migrate_legacy_user_data()
-    check('目标已存在时不覆盖用户改过的文件',
-          'preferences.json' not in _again, str(_again))
-    with open(os.path.join(_target, 'preferences.json'),
-              encoding='utf-8') as _fh:
-        check('旧文件没有被覆盖回来', 'light' in _fh.read())
-finally:
-    _ap.get_user_data_root = _real_user_root
-    if _old_appdata:
-        os.environ['APPDATA'] = _old_appdata
-    else:
-        os.environ.pop('APPDATA', None)
+check('不再有旧版目录搬迁接口',
+      not hasattr(_ap, 'migrate_legacy_user_data')
+      and not hasattr(_ap, 'get_legacy_user_data_root'))
 
 # ======================================================================
 section('E. 水线检测：视频走光流法、图片回退密度塌陷法')

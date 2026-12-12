@@ -42,8 +42,7 @@ def approx(a, b, tol=1e-6):
 
 # ----------------------------------------------------------------------
 section('1. 时序抖动（不需要参考真值）')
-from Core.measurement.metrics import (JITTER_PASS, REL_ERROR_PASS,  # noqa: E402
-                                      AccuracySummary, MetricsCollector,
+from Core.measurement.metrics import (MetricsCollector,  # noqa: E402
                                       build_sample, group_by_track,
                                       rel_error_pass_rate, summarize)
 from Core.measurement.types import ShipDetectionResult  # noqa: E402

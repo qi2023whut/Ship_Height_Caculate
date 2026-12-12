@@ -6,7 +6,6 @@
 方法体从原 UI/main_window.py 原样搬运，行为保持不变。
 """
 from .common import *  # noqa: F401,F403
-from UI.style import set_role
 
 
 class FeaturesOpsMixin:
@@ -60,6 +59,15 @@ class FeaturesOpsMixin:
         optical_enabled = len(methods) > 0
         self.enable_features['optical'] = optical_enabled
         self.enable_features['optical_methods'] = methods
+
+        # 立刻下发给检测器：勾哪个方法，水线检测就用哪个方法
+        # （以前只写进 enable_features，只有 AIS 重检测那一路会读）
+        detector = getattr(self, 'detector', None)
+        if detector is not None:
+            try:
+                detector.set_optical_methods(methods)
+            except Exception as exc:
+                print(f"[光流] 下发光流方法失败: {exc}")
 
         self._update_feature_status()
         self._refresh_current_detection()

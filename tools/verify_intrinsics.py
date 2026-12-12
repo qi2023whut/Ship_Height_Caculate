@@ -95,7 +95,6 @@ check('反推传感器宽度 = 2·f·tan(fov/2)',
 
 # ----------------------------------------------------------------------
 section('2. 焦距与视场角二选一即可')
-import cv2  # noqa: E402,F401
 from Core.camera.params_parser import (  # noqa: E402
     CameraParameterValidator,
     create_default_params,
@@ -233,7 +232,7 @@ check('反投影严格回到原点', np.allclose(recovered, pt, atol=1e-6),
       str(recovered))
 
 from Core.measurement.geometry import (  # noqa: E402
-    ccs_to_ics, ccs_to_pcs, ccs_to_wcs, ics_to_pcs, pcs_to_ics, wcs_to_ccs,
+    ccs_to_ics, ccs_to_wcs, ics_to_pcs, pcs_to_ics, wcs_to_ccs,
 )
 
 world = np.array([3.0, -1.0, 7.0])

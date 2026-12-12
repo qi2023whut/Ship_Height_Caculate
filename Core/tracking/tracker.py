@@ -51,7 +51,8 @@ class ShipTracker:
                  track_store: Optional[Any] = None,
                  mahalanobis_threshold: Optional[float] = 9.4877,
                  use_mahalanobis: bool = True,
-                 center_weight: float = 0.5):
+                 center_weight: float = 0.5,
+                 auto_persist: bool = True):
         """
         :param iou_threshold: 数据关联的 IoU 门限
         :param max_age: 连续多少帧未命中后清除航迹
@@ -61,6 +62,10 @@ class ShipTracker:
         :param mahalanobis_threshold: 马氏距离卡方门限
         :param use_mahalanobis: 是否启用马氏距离门控
         :param center_weight: 中心距在关联代价中的权重
+        :param auto_persist: 是否在每次 update() 结束时自动落库。
+            单独使用跟踪器时保持 True（每次更新写一次）；
+            检测器里设为 False —— 它要在**测高之后**再写一次，
+            否则每帧每条船会写两遍库（写两遍的时间、算两遍的平均值）。
         """
         self.iou_threshold = iou_threshold
         self.max_age = max_age
@@ -69,6 +74,7 @@ class ShipTracker:
         self.mahalanobis_threshold = mahalanobis_threshold
         self.use_mahalanobis = use_mahalanobis
         self.center_weight = center_weight
+        self.auto_persist = auto_persist
 
         self._track_store = track_store
         self._tracks: Dict[int, TrackState] = {}
@@ -276,13 +282,18 @@ class ShipTracker:
 
             result = list(self._tracks.values())
 
-        # 6. 持久化（放在锁外，数据库故障不影响跟踪主流程）
-        if self._track_store is not None:
-            try:
-                for tr in result:
-                    self._track_store.save_track(tr, timestamp)
-            except Exception:
-                pass
+        # 6. 持久化
+        #
+        # 以前这一段在 update() 里把航迹写库一次，检测器测高之后又写一遍 ——
+        # 每帧每条船的写入量是**两倍**（2 次 upsert + 2 次 observation upsert
+        # + 2 次回读 SELECT），而且第一遍写的是**测高前**的旧高度，随后被覆盖。
+        #
+        # 现在：默认（auto_persist=True）只写一次 —— 单独用跟踪器时行为不变；
+        # 检测器把 auto_persist 设成 False，改为在**测高之后**统一写一次
+        # （见检测器的 _sync_track_heights），写进去的高度才是最终值。
+
+        if self.auto_persist and self._track_store is not None:
+            self.flush_to_store(timestamp)
 
         return result
 

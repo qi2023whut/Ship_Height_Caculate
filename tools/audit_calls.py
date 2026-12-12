@@ -20,7 +20,7 @@
 import ast
 import os
 import sys
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set
 
 sys.stdout.reconfigure(encoding='utf-8')
 

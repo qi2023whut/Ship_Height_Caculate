@@ -17,6 +17,7 @@
 """
 import sys
 
+from PyQt5.QtCore import QRect
 from PyQt5.QtWidgets import QApplication, QMainWindow
 
 from Core.hardware.hardware_interface import get_hardware_manager  # type: ignore
@@ -26,7 +27,7 @@ from Core.utils.cv_runtime import configure_cv_runtime  # type: ignore
 from .style import (apply_app_font, apply_theme, enable_high_dpi_scaling,
                     get_main_stylesheet, get_stylesheet, set_ui_scale,
                     apply_auto_scale_for_screen)
-from .dialogs import DragDropLabel, MMSIDistanceDialog, RoiCanvasLabel
+from .dialogs import DragDropLabel, RoiCanvasLabel
 from .panels import (
     EnhancedDisplayPanel, ErrorCorrectionPanel, MeasurementHistoryPanel,
 )
@@ -38,17 +39,15 @@ from .mixins import (
     ViewOpsMixin,
 )
 
-#: Qt 里"窗口换屏"类事件的编号
-#:
-#: PyQt5 5.15 没有导出 ``QEvent.ScreenChangeInternal`` 这个名字（Qt6 才有），
-#: 所以按 Qt 源码里的编号判断：
+#: Qt 里"窗口换屏"类事件的编号（PyQt5 5.15 没导出
+#: ``QEvent.ScreenChangeInternal``，只能按 Qt 源码里的编号判断）：
 #:   214 = QEvent::WindowChangeInternal
 #:   216 = QEvent::ScreenChangeInternal
 SCREEN_CHANGE_EVENT_TYPES = (214, 216)
 
 __all__ = [
     "ShipHeightMainWindow", "create_main_window",
-    "DragDropLabel", "MMSIDistanceDialog", "RoiCanvasLabel",
+    "DragDropLabel", "RoiCanvasLabel",
     "EnhancedDisplayPanel", "ErrorCorrectionPanel", "MeasurementHistoryPanel",
     "VideoProcessThread", "ImageExtractThread",
 ]
@@ -96,7 +95,6 @@ class ShipHeightMainWindow(
         }
 
         # 模型相关
-        self.custom_model_path = None
         self.current_model_path = None  # 当前使用的模型路径
 
         # 视频检测频率（Hz），默认1Hz
@@ -111,7 +109,6 @@ class ShipHeightMainWindow(
         # "播完"不等于"暂停"：播完时线程停在片尾待命（pause 仍是 False）。
         # 播完后往回拖进度条要**保持暂停**，不能自己播起来。
         self._slider_ended_before = False
-        self._slider_max_set = False
 
         # 视频参数缓存（用于非检测帧时保持显示）
         self._cached_video_params = {}
@@ -139,12 +136,10 @@ class ShipHeightMainWindow(
         self._ais_reader = None
 
         # ── 姿态改正的参考图（图片模式的双图流程）──
-        # _reference_image  : 用户手动指定的参考图（BGR）
-        # _reference_path   : 参考图的文件路径
+        # _reference_image : 用户手动指定的参考图（BGR）
         # _auto_reference_image : 视频模式自动缓存的"首个远景帧"
         # _current_measure_image : 当前待测图（匹配点要标注在它上面）
         self._reference_image = None
-        self._reference_path = None
         self._auto_reference_image = None
         self._current_measure_image = None
         # 标过角点的参考图原始帧（全屏查看姿态参考图时用，画中画那份是缩过的）
@@ -157,11 +152,10 @@ class ShipHeightMainWindow(
         # 当前数据源类型（'image' / 'video'）：切换时必须重置跟踪状态
         self._media_mode = None
 
-        # 视频会话是否已经自然播完（第二十六轮新增）
-        #
-        # 视频播完后线程虽然退出了，但用户面对的仍然是"视频场景"，
-        # 此时点「执行综合测量与高度计算」应当提示"视频为逐帧自动测量"，
-        # 而不是拿着"打开视频前那张旧图"去偷偷重跑一次图片检测。
+        # 视频会话是否已经自然播完（第二十六轮新增）：播完后线程虽退出，
+        # 用户面对的仍然是"视频场景"，此时点「执行综合测量与高度计算」
+        # 应当提示"视频为逐帧自动测量"，而不是拿"打开视频前那张旧图"
+        # 去偷偷重跑一次图片检测。
         self._video_session_ended = False
 
         # ── 状态锁：标记该图片是否已执行过“综合测量” ──
@@ -188,12 +182,9 @@ class ShipHeightMainWindow(
         self._apply_preferences_to_ui()
 
         # ── 屏幕自适应（第二十九轮需求3 → 第三十一轮需求1 重做）────
-        #
-        # 第三十一轮起改用**主流软件的处理方式**：
-        # 不再按屏幕大小整体放大界面（字号、间距固定），
-        # 而是 ① 窗口铺满屏幕可用区域；
-        #    ② 画面区吸收窗口变宽带来的多余空间，操作面板宽度稳定；
-        #    ③ 物理 DPI 交给 Qt 的高 DPI 支持。
+        # 第三十一轮起改用**主流软件的处理方式**：不再按屏幕大小整体放大
+        # 界面（字号、间距固定），而是 ① 窗口铺满屏幕可用区域；
+        # ② 画面区吸收多余空间，操作面板宽度稳定；③ 物理 DPI 交给 Qt。
         # 订阅系统的屏幕变化（插拔显示器 / 改分辨率）仍然保留。
         try:
             self._apply_screen_scale(rebuild=False)
@@ -355,6 +346,34 @@ class ShipHeightMainWindow(
                 self._reserve_control_panel_height()
             except Exception as exc:
                 print(f"[布局] 预留控制面板高度失败: {exc}")
+        # 恢复上次退出时的窗口位置与大小（偏好里记着，_restore_ui_state 解析）
+        self._restore_window_geometry()
+
+    def _restore_window_geometry(self):
+        """把窗口放回上次退出时的位置与大小
+
+        几何信息在 ``_restore_ui_state`` 里解析成 ``_pending_geometry``，
+        但要等窗口**显示后**才能应用（显示前 setGeometry 会被布局覆盖）。
+        位置落在当前所有屏幕之外时只恢复大小 —— 否则窗口会"消失"。
+        """
+        geom = getattr(self, '_pending_geometry', None)
+        if not geom:
+            return
+        self._pending_geometry = None
+        try:
+            x, y, w, h = [int(v) for v in geom]
+        except Exception:
+            return
+        try:
+            screens = QApplication.screens()
+            visible = any(s.availableGeometry().intersects(
+                QRect(x, y, w, h)) for s in screens)
+            if visible:
+                self.setGeometry(x, y, w, h)
+            else:
+                self.resize(w, h)
+        except Exception as exc:
+            print(f"[窗口] 恢复窗口几何失败: {exc}")
 
     def changeEvent(self, event):
         """窗口被拖到**另一块屏幕**上 → 重新推导缩放（第二十九轮需求3）
@@ -387,21 +406,16 @@ def create_main_window(detector):
         app = QApplication(sys.argv)
 
     # ── 用户偏好：先读盘，再建界面 ──
-    # 主题必须在**建界面之前**生效，否则界面会按默认比例建好，
-    # 用户上次选的 150% 就要等下一次启动才对。
-    #
-    # 缩放则**不跟随上次**：交付要求"启动默认 100% 缩放"，
-    # 上次留的 150% 会让新用户一进来就看到被裁掉的栏目。
+    # 主题必须在**建界面之前**生效，否则用户上次选的 150% 要等下次启动才对。
+    # 缩放则**不跟随上次**（交付要求"启动默认 100% 缩放"）；
     # 缩放滑条在「设置 → 外观」里，随用随调即可。
     prefs = AppPreferences.load()
     set_ui_scale(1.0)
 
     # 第三十一轮（需求1）：**取消了按屏幕大小的"自动缩放"**。
-    # 界面里所有尺寸都是 ``scale_px()`` 算出来的，
-    # 而它现在只反映用户的显式缩放选择（默认 100%）；
-    # 屏幕适配改由"窗口铺满 + 布局自适应"负责。
-    # 这里仍然调用一次（返回恒为 1.0），是为了把这条路径留着，
-    # 以后若要恢复"按屏幕自动缩放"，改一处即可。
+    # 界面所有尺寸都由 ``scale_px()`` 算出，只反映用户的显式缩放（默认 100%）；
+    # 屏幕适配改由"窗口铺满 + 布局自适应"负责。这里仍调用一次
+    # （返回恒为 1.0），把这条路径留着，以后要恢复"按屏幕自动缩放"改一处即可。
     try:
         auto = apply_auto_scale_for_screen()
         print(f"[屏幕] 自动缩放系数 {auto:.2f}（界面不随屏幕大小整体放大）")

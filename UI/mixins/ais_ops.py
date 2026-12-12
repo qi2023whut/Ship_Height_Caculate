@@ -389,13 +389,11 @@ class AisOpsMixin:
             self.detector.sr_scale = self.enable_features.get('sr_scale', 2.0)
             self.detector.enhancement_methods = self.enable_features.get('enhancement_methods', [])
             self.detector.optical_methods = self.enable_features.get('optical_methods', [])
-            # 接上死代码：界面上选的 LK / Farneback 以前只存着没人用，
-            # 现在真正下发给边缘精化器（影响帧间位移估计与 LK 光流路径）。
+            # 界面上选的 LK / Farneback 真正下发给边缘精化器
+            # （影响帧间位移估计与 LK 光流路径）。
             try:
-                _methods = list(self.detector.optical_methods or [])
-                _edge = getattr(self.detector, 'edge_extractor', None)
-                if _edge is not None and _methods:
-                    _edge.set_method(_methods[0])
+                self.detector.set_optical_methods(
+                    self.enable_features.get('optical_methods', []))
             except Exception as exc:
                 print(f"[光流] 方法设置失败: {exc}")
 

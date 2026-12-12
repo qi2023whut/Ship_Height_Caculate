@@ -331,11 +331,9 @@ class SettingsPanel(QWidget):
         row.setSpacing(scale_px(6))
 
         edit = QLineEdit()
-        edit.setObjectName('pathEdit')
         edit.setPlaceholderText('留空 = 使用默认位置')
         edit.setToolTip(tooltip)
         edit.setClearButtonEnabled(True)
-        edit.setProperty('pathAttr', attr)
         row.addWidget(edit, 1)
 
         btn = QPushButton('浏览…')
@@ -421,14 +419,6 @@ class SettingsPanel(QWidget):
                             panel.db_manager = db
                         except Exception:
                             pass
-                try:
-                    from UI.mixins import database_ops
-                    refresh = getattr(self.window, '_refresh_database_tab', None)
-                    if callable(refresh):
-                        refresh()
-                except Exception:
-                    pass
-
         self.refresh_info()
         self._refresh_storage_hint()
         if switched:

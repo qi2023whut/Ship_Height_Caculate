@@ -37,7 +37,7 @@ def section(title):
 
 # ----------------------------------------------------------------------
 section('1. 偏好读写往返')
-from UI.prefs import AppPreferences, DETECT_HZ_STEPS  # noqa: E402
+from UI.prefs import AppPreferences  # noqa: E402
 
 tmp_dir = tempfile.mkdtemp(prefix='ship_prefs_')
 path = os.path.join(tmp_dir, 'prefs.json')

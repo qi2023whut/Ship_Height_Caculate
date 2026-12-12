@@ -41,12 +41,15 @@ class SpatialFeatureTransform:
                  gamma_sigma: float = 5.0,
                  beta_sigma: float = 0.1,
                  eps: float = 1e-6,
-                 max_side: int = 640):
+                 max_side: int = 640,
+                 use_direction: bool = True):
         self.num_features = num_features
         self.gamma_sigma = max(float(gamma_sigma), 0.5)
         self.beta_sigma = max(float(beta_sigma), 1e-3)
         self.eps = eps
         self.max_side = int(max_side) if max_side else 0
+        # False = 不用方向场：联合双边滤波退化成普通高斯模糊（快 ~30 倍）
+        self.use_direction = bool(use_direction)
 
     # ------------------------------------------------------------------
     def compute_direction_field(self, feature_map: np.ndarray) -> np.ndarray:
@@ -265,7 +268,10 @@ class SpatialFeatureTransform:
             if f_small.ndim == 2:
                 f_small = f_small[:, :, None]
             if direction_field is None:
-                direction_field = self.compute_direction_field(f_small)
+                # 不用方向场时传**空数组**：_joint_bilateral 会走高斯模糊快路径
+                direction_field = (self.compute_direction_field(f_small)
+                                   if self.use_direction
+                                   else np.zeros((0, 0, 2), dtype=np.float32))
             else:
                 # 调用方给的方向场是**全分辨率**的，特征图却缩到了 max_side，
                 # 两者尺寸不一致会在 _joint_bilateral 里抛
@@ -280,7 +286,9 @@ class SpatialFeatureTransform:
             return result[:, :, 0] if single else result
 
         if direction_field is None:
-            direction_field = self.compute_direction_field(f)
+            direction_field = (self.compute_direction_field(f)
+                               if self.use_direction
+                               else np.zeros((0, 0, 2), dtype=np.float32))
 
         result = self._apply_core(f, direction_field)
         if single:
@@ -308,7 +316,8 @@ def apply_sft_to_mask_probability(mask_prob: np.ndarray,
                                    edge_map: Optional[np.ndarray] = None,
                                    gamma_sigma: float = 5.0,
                                    edge_weight: float = 0.5,
-                                   max_side: int = 256) -> np.ndarray:
+                                   max_side: int = 256,
+                                   use_direction: bool = True) -> np.ndarray:
     """
     把 SFT 施加到掩膜概率图上（FCN 融合的一环）
 
@@ -323,6 +332,9 @@ def apply_sft_to_mask_probability(mask_prob: np.ndarray,
     :param max_side: 参与 SFT 计算的最大边长（像素）。
                      联合双边滤波是 O(N·(2r+1)²)，在全尺寸图上做要好几秒，
                      因此在缩放后的图上算，再放大回原尺寸。
+    :param use_direction: 是否用方向场做**方向加权**的联合双边滤波。
+                          False 时退化成普通高斯模糊 —— 快 ~30 倍，
+                          但不再有"沿轮廓走向平滑、跨轮廓不混合"的方向性。
     :return: 融合后的概率图 (H, W)，float32，取值 0~1
     """
     if mask_prob is None or mask_prob.size == 0:
@@ -334,9 +346,9 @@ def apply_sft_to_mask_probability(mask_prob: np.ndarray,
 
     # 1. 沿轮廓方向的平滑（SFT 核心）
     sft = SpatialFeatureTransform(num_features=1, gamma_sigma=gamma_sigma,
-                                   max_side=max_side)
+                                   max_side=max_side, use_direction=use_direction)
     direction_field = None
-    if edge_map is not None and edge_map.size:
+    if use_direction and edge_map is not None and edge_map.size:
         e = edge_map.astype(np.float32)
         if e.max() > 0:
             e = e / 255.0
