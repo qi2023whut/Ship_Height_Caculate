@@ -59,10 +59,15 @@ ultralytics-8.3.163/
 # ---------- 数据集（体积大，约 7.8 G，不入库）----------
 data/*
 !data/*.md
+# ---------- 数据配置----------
+data_cfg/our_ships_data.yaml
 
 # ---------- 测试样例数据 ----------
 # 单个 mp4 超过 100 MB（GitHub 单文件上限），改走 Releases 分发；
 # 轻量的图片 / AIS CSV / 说明文档仍然入库。
+test_example_data/*.mp4
+test_example_data/413289060示例数据0.jpg
+test_example_data/413289060示例数据1.jpg
 test_example_data/*.mp4
 
 # ---------- 本地文档（不对外发布）----------
@@ -84,8 +89,9 @@ measurements_*.csv
 scratch/
 
 # ---------- 演示视频 ----------
-# 166 MB 超单文件上限，走 Releases 分发；17 MB 的图片演示视频留在库里
 assets/videos/演示视频.mp4
+assets/videos/图片演示.mp4
+
 
 # ---------- 权重与模型 ----------
 # 只放行随包分发的 models/ 权重；其余 .pt 一律当训练产物

@@ -265,7 +265,7 @@ python Core/main/main.py        # 直接跑脚本(在集成终端中打开)
 
 > ⚠️ **图片模式不会自动出高度**，必须点上面那个按钮；缺距离时按钮会明确拒绝执行。
 
-[![演示视频](./assets/images/图片演示封面.png)](./assets/videos/图片演示.mp4)
+[![演示视频](./assets/images/图片演示封面.png)](./assets/videos/图片演示.gif)
 
 
 
