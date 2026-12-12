@@ -9,7 +9,8 @@
 > - **本项目仅供学习、科研、教学与个人技术交流使用，不得用于任何商业用途。**
 >   闭源商用、内网生产部署、或去除版权声明，需另行联系作者取得商业授权。
 > - 代码采用 **GPL-3.0** 发布（[LICENSE](LICENSE)）：使用与修改须保留版权声明，
->   基于本项目的分发须同样开源。中文版使用声明与免责声明见 **[NOTICE.md](NOTICE.md)**。
+>   基于本项目的分发须同样开源。中文版使用声明与免责声明见
+>   [§7 使用声明与免责声明](#7-使用声明与免责声明)。
 > - 软件按"现状"提供，**不作任何担保**；测量结果仅供分析与研究参考，
 >   **不得直接作为通航管制、桥梁净空核验等安全关键决策的唯一依据**。
 > - 第三方组件（ultralytics / PyQt5 / OpenCV / ONNX Runtime 等）各自遵循其原始许可。
@@ -25,6 +26,7 @@
 4. [运行项目](#4-运行项目)
 5. [如何自己训练一个模型](#5-如何自己训练一个模型)
 6. [数据存储路径配置](#6-数据存储路径配置)
+7. [使用声明与免责声明](#7-使用声明与免责声明)
 
 
 
@@ -38,9 +40,9 @@
 > 演示视频体积较大（166 MB，超出 GitHub 单文件 100 MB 上限），**放在仓库的 Releases 里**，
 > 点击下方封面跳转：
 
-[![演示视频](./assets/images/演示视频封面.png)](https://github.com/<你的账号>/ShipHeight/releases/download/v1.0.0/演示视频.mp4)
+[![演示视频](./assets/images/演示视频封面.png)](https://github.com/qi2023whut/Ship_Height_Caculate/releases/download/v1.0.0/演示视频.mp4)
 
-下载：`https://github.com/<你的账号>/ShipHeight/releases` → 展开 **v1.0.0** → 资产列表下载 `演示视频.mp4`
+下载：`https://github.com/qi2023whut/Ship_Height_Caculate/releases` → 展开 **v1.0.0** → 资产列表下载 `演示视频.mp4`
 
 ---
 
@@ -155,7 +157,7 @@ Ship_Project/
 ├─ models/                        # 权重目录（界面下拉框从这里选）
 ├─ assets/                        # 图标、启动背景、OCR 资源、示例视频
 ├─ DataBase/                      # 运行时数据（data/logs/exports/ais/user），见 §6
-├─ docs/                          # 模型训练说明等文档
+├─ docs/                          # 【本地】模型训练说明等文档（不随仓库分发）
 ├─ requirements/                  # 依赖清单（主程序 / 可选 / 训练 / 打包 四份）
 │
 └─ ultralytics-8.3.163/           # 【可选·自训才需要】ultralytics 官方源码副本
@@ -250,7 +252,7 @@ Ship_Project/
 - 检测模型：[yolo11n.pt](./models/yolo11n.pt)、[best.pt](./models/best.pt)   (均在项目中models文件夹下，其中yolo11n为官方下载模型，未做改动，主要用于best.pt的训练。best.pt为基于yolo11n训练的单类别[船舶]的检测模型)  
 - 分割模型：[yolo11n-seg.pt](./models/yolo11n-seg.pt)  (在项目中models文件夹下，其为官方下载模型，未做改动。主要用于图像的分割，感兴趣的可以尝试自己训练一个分割模型，亦或者使用[SAM](https://github.com/facebookresearch/sam2)做进一步尝试)  
 - OCR模型：[oonx](./assets/ocr_models/onnx)已随项目提供，感兴趣的可尝试不同的OCR模型  
-- 测试数据：在 [test_example_data](test_example_data) 中提供了 AIS 数据、4 张测试图片（船舶 MMSI 均为 413289060）与一段样例视频；**两段完整测试视频体积较大（各约 140 MB），放在仓库的 Releases 里**，见 [Releases](https://github.com/<你的账号>/ShipHeight/releases)。
+- 测试数据：在 [test_example_data](test_example_data) 中提供了 AIS 数据、4 张测试图片（船舶 MMSI 均为 413289060）与一段样例视频；**两段完整测试视频体积较大（各约 140 MB），放在仓库的 Releases 里**，见 [Releases](https://github.com/qi2023whut/Ship_Height_Caculate/releases)。
 
 
 
@@ -401,5 +403,61 @@ python Core/main/main.py
 | 调试日志 | `DataBase/logs/`（`debug_detector.log`、`ocr_debug.log`） | ✅ 同上 |
 | AIS 导入文件 | `DataBase/ais/` | — |
 | 偏好设置 | `DataBase/user/preferences.json` | — |
+
+---
+
+## 7. 使用声明与免责声明
+> 本节是 [LICENSE](LICENSE)（GNU GPL v3）的中文说明，**以 LICENSE 原文为准**。
+
+### 7.1 用途与许可
+
+本项目（智测千帆 / ShipHeight）是**面向学习与研究目的**的开源船舶水上高度测量软件。
+
+**仅供学习、科研、教学与个人技术交流使用，不得用于任何商业用途**（包括对外收费交付、
+集成进商业产品、用于生产环境或商业性通航监管业务、作为盈利服务的一部分对外提供）。
+如需闭源商用、内网生产部署或去除版权声明，请联系作者另行签署商业授权协议。
+
+- 代码采用 **GPL-3.0**（[LICENSE](LICENSE)）：使用与修改须保留版权声明；
+  基于本项目的分发须同样以 GPL-3.0 开源（传染性要求）。
+- 引用本项目时，请注明来源：*智测千帆（ShipHeight）—— 基于视觉感知的船舶水上高度测量软件*，
+  并附上原仓库链接。
+
+### 7.2 免责声明
+
+本软件按"现状"提供，作者**不作任何形式的担保**，包括但不限于：
+
+- 不保证软件无错误、不中断、不产生数据丢失或精度损失；
+- 不对使用本软件产生的测量结果、预警事件的**准确性、适用性或后果**承担责任；
+- 船舶水上高度受吃水量、水面波动、观测条件等多种物理因素影响，
+  本软件的输出**仅供分析与研究参考**，**不得直接作为通航管制、桥梁净空核验等
+  安全关键决策的唯一依据**；
+- 因使用或误用本软件造成的任何直接或间接损失，作者不承担责任。
+
+### 7.3 第三方组件与模型
+
+本项目使用了以下第三方组件，它们**各自保留其原始许可**，不受本项目声明的覆盖：
+
+| 组件 | 用途 | 许可 |
+|---|---|---|
+| [ultralytics](https://github.com/ultralytics/ultralytics) v8.3.163 | YOLO11 检测 / 分割 | AGPL-3.0 |
+| [PyQt5](https://www.riverbankcomputing.com/software/pyqt/) | 图形界面 | GPL v3 / 商业双许可 |
+| [OpenCV](https://opencv.org/) | 图像处理 | Apache-2.0 |
+| [onnxruntime](https://github.com/microsoft/onnxruntime) | OCR 推理 | MIT |
+| [rapidocr-onnxruntime](https://github.com/RapidAI/RapidOCR) | OCR 引擎 | Apache-2.0 |
+| [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | OCR 模型来源 | Apache-2.0 |
+| NumPy / SciPy / Matplotlib / Shapely / openpyxl / PyYAML / psutil / lap | 数值与报表 | 各自开源许可 |
+
+**模型权重与数据**：
+
+- `models/yolo11n.pt`、`models/yolo11n-seg.pt` 为 Ultralytics 官方发布，遵循 AGPL-3.0；
+- `models/best.pt` 为本项目基于公开数据集自训练所得；
+- `assets/ocr_models/onnx/` 下的 PP-OCRv4 系列模型源自 PaddleOCR（Apache-2.0）；
+- 训练所用公开数据集 [Roboflow ship-hgewo](https://universe.roboflow.com/test-jxt1e/ship-hgewo/dataset/1)
+  标注为 **CC BY 4.0**，使用时请遵守其署名要求；
+- `test_example_data/` 中的 AIS 数据与影像为演示用途的样例，不含任何商业数据。
+
+### 7.4 贡献
+
+提交 Issue / Pull Request 即表示你同意你的贡献以 GPL-3.0 协议发布。
 
 

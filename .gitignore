@@ -65,6 +65,10 @@ data/*
 # 轻量的图片 / AIS CSV / 说明文档仍然入库。
 test_example_data/*.mp4
 
+# ---------- 本地文档（不对外发布）----------
+
+docs/
+
 # ---------- 运行时用户数据（每个人自己的数据库与日志）----------
 DataBase/user/
 DataBase/data/
