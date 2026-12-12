@@ -25,12 +25,8 @@
 
 ## 0. 演示效果 
 
-> 演示视频体积较大（166 MB，超出 GitHub 单文件 100 MB 上限），**放在仓库的 Releases 里**，
-> 点击下方封面跳转：
+[![演示视频](./assets/images/图片演示封面.png)](./assets/videos/图片演示.gif)
 
-[![演示视频](./assets/images/演示视频封面.png)](https://github.com/qi2023whut/Ship_Height_Caculate/releases/download/v1.0.0/演示视频.mp4)
-
-下载：`https://github.com/qi2023whut/Ship_Height_Caculate/releases` → 展开 **v1.0.0** → 资产列表下载 `演示视频.mp4`
 
 ---
 

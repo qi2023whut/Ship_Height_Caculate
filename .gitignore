@@ -63,9 +63,7 @@ data/*
 data_cfg/our_ships_data.yaml
 
 # ---------- 测试样例数据 ----------
-# 单个 mp4 超过 100 MB（GitHub 单文件上限），改走 Releases 分发；
-# 轻量的图片 / AIS CSV / 说明文档仍然入库。
-test_example_data/*.mp4
+
 test_example_data/413289060示例数据0.jpg
 test_example_data/413289060示例数据1.jpg
 test_example_data/*.mp4
@@ -91,7 +89,7 @@ scratch/
 # ---------- 演示视频 ----------
 assets/videos/演示视频.mp4
 assets/videos/图片演示.mp4
-
+assets/videos/演示视频压缩.mp4
 
 # ---------- 权重与模型 ----------
 # 只放行随包分发的 models/ 权重；其余 .pt 一律当训练产物
