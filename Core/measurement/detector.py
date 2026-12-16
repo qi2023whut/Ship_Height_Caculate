@@ -151,7 +151,8 @@ class ShipDetector:
         # 检测参数
         self.min_confidence = min_confidence
         self.min_ship_area = min_ship_area
-        self.class_id = class_id
+        self._configured_class_id = class_id
+        self.class_id = self._ship_class(self.model, class_id)
 
         # 激光测距参数
         self.laser_distance = DEFAULT_LASER_DISTANCE
@@ -526,12 +527,29 @@ class ShipDetector:
     # ==================================================================
     # 模型与测距配置
     # ==================================================================
+    @staticmethod
+    def _ship_class(model, configured: int) -> int:
+        # 单类别自训权重通常使用 0，通用 COCO 权重中的 0 却是 person。
+        names = getattr(model, 'names', None)
+        if not names:
+            return configured
+        labels = names if isinstance(names, dict) else dict(enumerate(names))
+        ships = [int(i) for i, label in labels.items()
+                 if str(label).strip().lower() in {'boat', 'ship', 'vessel', '船', '船舶'}]
+        if configured in ships:
+            return configured
+        if ships:
+            return ships[0]
+        if configured in labels and (len(labels) == 1 or configured != 0):
+            return configured
+        raise ValueError('该模型未找到船舶类别，请选择船舶检测权重')
+
     def load_model(self, model_path: str):
-        """加载新的YOLO模型"""
-        if model_path:
-            self.model = YOLO(model_path)
-        else:
-            self.model = YOLO(self.default_model_path)
+        """先验证新权重，再在同一把锁内切换模型和类别。"""
+        model = YOLO(model_path or self.default_model_path)
+        class_id = self._ship_class(model, self._configured_class_id)
+        with self._lock:
+            self.model, self.class_id = model, class_id
 
     def get_laser_distance(self, img: np.ndarray, params: Dict) -> float:
         """
@@ -808,7 +826,8 @@ class ShipDetector:
         # 变化超过 20% 视为"设置变了"（用户改手动距离 / 换了目标），
         # 直接采信新值并清空窗口，不做平滑。
         distance_raw = final_distance
-        final_distance = self._smooth_distance(final_distance, dist_source)
+        if dist_source != 'manual' and self.source_context.get('source_type') != 'image':
+            final_distance = self._smooth_distance(final_distance, dist_source)
         params['used_distance'] = final_distance
         params['laser_distance'] = final_distance  # UI 层取到的也是最终参与计算的值
         params['laser_distance_source'] = dist_source
@@ -1054,7 +1073,7 @@ class ShipDetector:
                     has_core_params = True
 
         # 手动参数视为有效（仅当真的提供了核心参数时）
-        if has_core_params:
+        if has_core_params and (params.get('f_mm') or params.get('fov_w_deg')):
             params["valid"] = True
             params["from_fallback"] = False
             params["params_identified"] = True
@@ -1215,7 +1234,7 @@ class ShipDetector:
                 num = float(value)
             except (TypeError, ValueError):
                 return None
-            return num if num > 0 else None
+            return num if math.isfinite(num) and num > 0 else None
 
         source = 'none'
         final_distance: Optional[float] = None
@@ -1277,11 +1296,11 @@ class ShipDetector:
         except Exception as e:
             print(f"YOLO检测失败: {e}")
             try:
+                detect_img = original_img
                 results = self.model(original_img, conf=self.min_confidence,
                                      classes=[self.class_id], verbose=False)[0]
             except Exception as e2:
-                print(f"重试YOLO检测也失败: {e2}")
-                return None
+                raise RuntimeError(f"YOLO 检测失败，原图重试也失败：{e2}") from e2
 
         h_proc, w_proc = detect_img.shape[:2]
         h_orig, w_orig = original_img.shape[:2]
@@ -3111,25 +3130,18 @@ class ShipDetector:
                 print(f"分割模型文件不存在，保留原模型: {model_path}")
                 return
 
-        old_path = self.segmentation_model_path
-        old_segmenter = self.segmenter
-        self.segmentation_model_path = model_path
-        self.segmenter = None
-        self._segmenter_init_failed = False
-        self._segmenter_failed_at = 0.0
-
-        new_segmenter = self._ensure_segmenter(force=True)
-        if new_segmenter is None:
-            # 加载失败：回滚到原来的模型
-            print(f"分割模型加载失败，保留原模型: {old_path}")
-            self.segmentation_model_path = old_path
-            self.segmenter = old_segmenter
-            self._segmenter_init_failed = old_segmenter is None
-            self._segmenter_failed_at = time.time()
+        # 构造对象只记录候选文件。必须加载并校验任务类型后才能替换在用模型。
+        candidate = ShipSegmenter(mask_model=model_path)
+        if not candidate.is_available:
+            print(f"分割模型加载失败，保留原模型: {candidate.last_error}")
             return
 
-        # 模型换了，缓存里的边缘偏移不再适用
-        self.clear_segmentation_cache()
+        with self._lock:
+            self.segmentation_model_path = model_path
+            self.segmenter = candidate
+            self._segmenter_init_failed = False
+            self._segmenter_failed_at = 0.0
+            self.clear_segmentation_cache()
         print(f"分割模型已切换为: {model_path or '默认(自动搜索)'}")
 
     def set_environment(self, temperature: float = 20.0,

@@ -20,54 +20,83 @@
 Core 根目录只保留本文件（包入口 + 门面导出）；
 请直接 `from Core.measurement.detector import ShipDetector` 这样从子包导入。
 """
-from .measurement import (
-    ShipDetector,
-    ShipDetectionResult,
-    detect_ships_simple,
-    PinholeHeightModel,
-    HeightMeasurement,
-)
-from .camera.params_parser import (
-    parse_camera_params,
-    get_camera_rotation_matrix,
-    project_point_to_image,
-    backproject_to_3d,
-    CameraParameterValidator,
-)
-from .correction import (
-    HeightErrorCorrector,
-    correct_height_measurement,
-    RandomErrorCorrector,
-    ShipAttitudeErrorCorrector,
-)
-from .waterline.optical_flow import (
-    ShipEdgeExtractor,
-    refine_ship_edges_optical_flow
-)
-from .enhancement.image_enhancement import (
-    ImageEnhancer,
-    EnhancementMethod,
-    enhance_image
-)
-from .superresolution.super_resolution import (
-    SuperResolutionEnhancer,
-    SRMethod
-)
-from .segmentation import ShipSegmenter, SegmentationResult
-from .tracking import ShipTracker, TrackState, TrackStatus
-from .database import DatabaseManager, DistanceSource, TrackStore
-from .utils import (
-    get_bundle_root,
-    get_data_dir,
-    get_database_path,
-    get_logs_dir,
-    get_models_dir,
-    get_resource_root,
-    get_user_data_root,
-    is_segmentation_weight,
-    list_model_files,
-    list_segmentation_model_files,
-)
+# Public compatibility exports are loaded only when requested.
+_EXPORT_MODULES = {
+    '.measurement': (
+        'ShipDetector',
+        'ShipDetectionResult',
+        'detect_ships_simple',
+        'PinholeHeightModel',
+        'HeightMeasurement',
+    ),
+    '.camera.params_parser': (
+        'parse_camera_params',
+        'get_camera_rotation_matrix',
+        'project_point_to_image',
+        'backproject_to_3d',
+        'CameraParameterValidator',
+    ),
+    '.correction': (
+        'HeightErrorCorrector',
+        'correct_height_measurement',
+        'RandomErrorCorrector',
+        'ShipAttitudeErrorCorrector',
+    ),
+    '.waterline.optical_flow': (
+        'ShipEdgeExtractor',
+        'refine_ship_edges_optical_flow',
+    ),
+    '.enhancement.image_enhancement': (
+        'ImageEnhancer',
+        'EnhancementMethod',
+        'enhance_image',
+    ),
+    '.superresolution.super_resolution': (
+        'SuperResolutionEnhancer',
+        'SRMethod',
+    ),
+    '.segmentation': (
+        'ShipSegmenter',
+        'SegmentationResult',
+    ),
+    '.tracking': (
+        'ShipTracker',
+        'TrackState',
+        'TrackStatus',
+    ),
+    '.database': (
+        'DatabaseManager',
+        'DistanceSource',
+        'TrackStore',
+    ),
+    '.utils': (
+        'get_bundle_root',
+        'get_data_dir',
+        'get_database_path',
+        'get_logs_dir',
+        'get_models_dir',
+        'get_resource_root',
+        'get_user_data_root',
+        'is_segmentation_weight',
+        'list_model_files',
+        'list_segmentation_model_files',
+    ),
+}
+_EXPORTS = {name: module for module, names in _EXPORT_MODULES.items() for name in names}
+
+
+def __getattr__(name):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+    value = getattr(import_module(module, __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_EXPORTS))
 
 __all__ = [
     # Detector / Measurement

@@ -144,10 +144,7 @@ def get_logs_dir() -> str:
 
 def get_data_dir() -> str:
     """数据库目录（设置页可覆盖）"""
-    override = _PATH_OVERRIDES.get('db_path') or ''
-    if override and not os.path.splitext(override)[1]:
-        return ensure_dir(os.path.abspath(override))
-    return ensure_dir(os.path.join(get_storage_root(), "data"))
+    return os.path.dirname(get_database_path())
 
 
 def get_ais_dir() -> str:
@@ -160,18 +157,17 @@ def get_ais_dir() -> str:
     return ensure_dir(os.path.join(get_storage_root(), "ais"))
 
 
+def resolve_database_path(path: str = '') -> str:
+    """统一启动、切库和恢复默认时的目录/文件解析。"""
+    target = os.path.abspath(path) if path else os.path.join(get_storage_root(), 'data')
+    if os.path.isdir(target) or (not os.path.exists(target) and not os.path.splitext(target)[1]):
+        target = os.path.join(target, DEFAULT_DB_FILENAME)
+    ensure_dir(os.path.dirname(target))
+    return target
+
+
 def get_database_path() -> str:
-    """数据库文件路径（设置页可覆盖）"""
-    override = _PATH_OVERRIDES.get('db_path') or ''
-    if override:
-        # 覆盖路径可能带目录名，也可能只给文件名；两种都支持
-        if os.path.splitext(override)[1]:
-            directory = os.path.dirname(os.path.abspath(override))
-            if directory:
-                ensure_dir(directory)
-            return os.path.abspath(override)
-        return os.path.join(ensure_dir(override), DEFAULT_DB_FILENAME)
-    return os.path.join(get_data_dir(), DEFAULT_DB_FILENAME)
+    return resolve_database_path(_PATH_OVERRIDES.get('db_path') or '')
 
 
 def get_export_dir() -> str:

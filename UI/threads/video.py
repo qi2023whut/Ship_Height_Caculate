@@ -45,6 +45,7 @@ class VideoProcessThread(QThread):
         self.target_frame = 0
         self._should_seek = False
         self.fps = 30  # 默认30fps
+        self._ocr_worker = self._detect_worker = None
         self._stop_ocr_threads = False  # 控制后台OCR线程的停止信号
         #: 视频是否**自然播放完毕**（播到片尾）。播完不再自动重播。
         self.playback_finished = False
@@ -139,6 +140,12 @@ class VideoProcessThread(QThread):
                 # （拖到最开头要能回到第 0 帧，所以这里不能拿帧号当"有没有跳转"的判据）
                 seeked = False
                 if self._should_seek:
+                    # 跳转前等待旧任务结束，避免旧时间点的参数覆盖新帧。
+                    for worker in (self._ocr_worker, self._detect_worker):
+                        if worker and worker.is_alive():
+                            worker.join()
+                    if not self.is_running:
+                        break
                     cap.set(cv2.CAP_PROP_POS_FRAMES, self.target_frame)
                     frame_idx = self.target_frame
 
@@ -150,6 +157,11 @@ class VideoProcessThread(QThread):
                     # 解决"视频后退时，当前时间 < 上次识别时间"导致 OCR 死锁的问题
                     self._last_ocr_sec = -999.0
                     self._param_miss_counts = {}
+                    self._cached_ocr_params = {}
+                    self._last_ships_info = []
+                    self._last_params = {}
+                    self._last_roi_results = []
+                    self._force_detect = True
 
                     # 视频时间被跳过了，节流基准必须重置，否则"往回拖"之后
                     # `current_sec - _last_detect_video_sec` 会变成负数 —— 之后一段视频都不再触发检测。
@@ -261,8 +273,9 @@ class VideoProcessThread(QThread):
                 # 对所有帧（无论是发送给检测还是仅仅显示），使用当前 frame 和 _last_ships_info 渲染
                 # 以保证平滑播放和实时追踪框
                 updated_params = self._last_params.copy()
-                for k, v in self._cached_ocr_params.items():
-                    updated_params[k] = v
+                for k, v in self._cached_ocr_params.copy().items():
+                    if k != 'laser_distance' or 'used_distance' not in updated_params:
+                        updated_params[k] = v
 
                 # ── 性能优化：缩放适配（集成超分辨率设置） ──
                 h_orig, w_orig = frame.shape[:2]
@@ -272,7 +285,8 @@ class VideoProcessThread(QThread):
                 interp = cv2.INTER_AREA
                 sr_boost_sharpen = 0.0
                 if self.detector.use_super_resolution:
-                    method_str = getattr(self.detector, 'sr_method', 'bicubic').lower()
+                    methods = self.enable_features.get('sr_methods') or ['bicubic']
+                    method_str = methods[-1]
                     if 'lanczos' in method_str:
                         interp = cv2.INTER_LANCZOS4
                     elif 'bicubic' in method_str:
@@ -362,6 +376,11 @@ class VideoProcessThread(QThread):
             # 0. 线程退出时必须把"自己还在跑"的标志清掉 —— 第二十六轮修的 bug：
             # 自然播完后 ``is_running`` 一直是 True，"视频已经结束"看不出来。
             self.is_running = False
+            self._stop_ocr_threads = True
+            # 切换媒体前先回收推理线程，避免旧帧继续操作新会话的检测器。
+            for worker in (self._ocr_worker, self._detect_worker):
+                if worker and worker.is_alive():
+                    worker.join()
 
             # 1. 在释放之前，先获取并保存宽和高
             w, h = 640, 480
@@ -424,9 +443,12 @@ class VideoProcessThread(QThread):
                 if self._stop_ocr_threads:
                     return
 
-                if ocr_result.success:
+                readings = dict(ocr_result.params) if ocr_result.success else {}
+                # 失败和缺键也算漏读，避免一直使用最后一次激光读数。
+                readings.setdefault('laser_distance', None)
+                if readings:
                     # 增量更新缓存，带有过期机制
-                    for k, v in ocr_result.params.items():
+                    for k, v in readings.items():
                         if v is not None:
                             self._cached_ocr_params[k] = v
                             self._param_miss_counts[k] = 0
@@ -456,14 +478,15 @@ class VideoProcessThread(QThread):
 
                     # ── 将新参数即时同步给 UI，触发自动同步联动 ──
                     if not self._stop_ocr_threads:
-                        self.ocr_params_only_signal.emit(self._cached_ocr_params)
+                        self.ocr_params_only_signal.emit(dict(self._cached_ocr_params))
                     print(f"[视频检测] 后台OCR成功并发送信号，参数: {ts}")
             except Exception as e:
                 print(f"[视频检测] 后台OCR运行报错: {e}")
             finally:
                 self._ocr_running = False
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._ocr_worker = threading.Thread(target=worker, daemon=True)
+        self._ocr_worker.start()
 
     # ------------------------------------------------------------------
     def _trigger_async_detect(self, frame_copy, frame_idx, current_msec):
@@ -501,6 +524,8 @@ class VideoProcessThread(QThread):
                 self.detect_signal.emit(frame_idx, self.total_frames, True)
 
             except Exception as e:
+                if self.is_running:
+                    self.error_signal.emit(f"第 {frame_idx} 帧检测失败：{e}")
                 print(f"[异步检测] 报错: {e}")
                 import traceback
                 traceback.print_exc()
@@ -509,7 +534,8 @@ class VideoProcessThread(QThread):
                 # 计时点放在**检测结束**，保证两次检测的间隔按墙钟计算
                 self._last_detect_done_at = time.time()
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._detect_worker = threading.Thread(target=worker, daemon=True)
+        self._detect_worker.start()
 
     # ------------------------------------------------------------------
     def _detect_with_debug(self, frame, current_msec=0):
@@ -517,6 +543,13 @@ class VideoProcessThread(QThread):
         # 1. 动态优先级：优先尝试动态 AIS 同步
         distance_m = None
         distance_source = None
+
+        # 手填拍摄时间以首次应用时的帧为锚点，之后按视频时钟推进。
+        manual_ts = self.manual_params.get('timestamp')
+        if manual_ts != getattr(self, '_manual_timestamp', None):
+            self._manual_timestamp = manual_ts
+            ts_ms = parse_timestamp_ms(manual_ts) if manual_ts else None
+            self._base_timestamp_ms = ts_ms - current_msec if ts_ms is not None else None
 
         # 如果已加载 AIS 读卡器、有目标 MMSI
         if self.ais_reader and self.target_mmsi:
@@ -568,9 +601,13 @@ class VideoProcessThread(QThread):
 
         # 核心逻辑：合并解析好的 OCR 参数
         pass_params = self.manual_params.copy() if self.manual_params else {}
-        for k, v in self._cached_ocr_params.items():
+        for k, v in self._cached_ocr_params.copy().items():
             if pass_params.get(k) is None:  # 如果手动参数没填，则用 OCR 的
                 pass_params[k] = v
+        from Core.hardware.hardware_interface import get_hardware_manager
+        for key, value in get_hardware_manager().read_measurement_params().items():
+            if pass_params.get(key) is None:
+                pass_params[key] = value
         # 强制禁用同步检测（视频模式禁止在这里阻塞跑 OCR）
         pass_params['auto_extract'] = False
 
@@ -620,6 +657,7 @@ class VideoProcessThread(QThread):
 
     # ------------------------------------------------------------------
     def stop(self):
+        self._stop_ocr_threads = True
         self.is_running = False
         # 唤醒"片尾待命"的线程（第二十七轮）：否则它会一直卡在 wait() 上，
         # 线程退不出来，视频文件也一直占着。
@@ -737,4 +775,4 @@ class VideoProcessThread(QThread):
         # 墙钟节流下"立刻重检"必须用独立的强制标志，
         # 不能靠帧计数器（帧计数器只影响下一次调度的间隔）
         self._force_detect = True
-
+        self._should_refresh = True

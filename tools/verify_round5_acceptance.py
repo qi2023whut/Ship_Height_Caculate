@@ -337,10 +337,13 @@ def _req3():
     check('需求3：视频线程不回滚功能开关',
           'original_use_segmentation' not in vsrc
           and 'original_use_super_resolution' not in vsrc)
-    check('需求3：图像线程也把分割开关同步给检测器',
-          "use_segmentation = self.enable_features.get('segmentation', True)"
-          in open(os.path.join(ROOT, 'UI', 'threads', 'image.py'),
-                  encoding='utf-8').read())
+    from UI.mixins.ais_ops import AisOpsMixin
+    from UI.threads.image import ImageExtractThread
+    import inspect
+    check('需求3：图像预览不触发测量，正式测量同步分割开关',
+          'detect_ships(' not in inspect.getsource(ImageExtractThread.run)
+          and "use_segmentation = self.enable_features.get('segmentation', True)"
+          in inspect.getsource(AisOpsMixin._detect_with_distance))
 
     # 3.4 两段示例视频都要能分割出结果（"换一个视频就不行"要有据可查）
     sample_dir = os.path.join(ROOT, 'test_example_data')

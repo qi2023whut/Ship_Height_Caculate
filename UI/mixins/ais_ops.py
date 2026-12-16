@@ -42,7 +42,7 @@ class AisOpsMixin:
         """把用过的 AIS 文件记进偏好，下次启动自动预填（不再写死路径）"""
         try:
             from UI.prefs import AppPreferences
-            prefs = AppPreferences.load()
+            prefs = getattr(self, 'prefs', None) or AppPreferences.load()
             prefs.last_ais_csv = str(path or '')
             prefs.save()
         except Exception as exc:
@@ -51,15 +51,24 @@ class AisOpsMixin:
     def _ais_load_data(self):
         """加载 AIS CSV 数据"""
         path = self.ais_csv_edit.text().strip()
-        if not os.path.exists(path):
+        self._invalidate_ais()
+        self._ais_reader = None
+        thread = getattr(self, 'video_thread', None)
+        if thread:
+            thread.ais_reader = None
+        if not os.path.isfile(path):
+            self.ais_load_status.setText("❌ 请选择有效的 AIS CSV 文件")
+            set_role(self.ais_load_status, "danger")
             return
         try:
             from Core.distance.integrated_distance_calculator import AISDataReader
             self.ais_load_status.setText("⏳ 正在加载...")
             set_role(self.ais_load_status, "secondary")
             QApplication.processEvents()
-            self._ais_reader = AISDataReader(path)
-            self._ais_reader.load_data()
+            reader = AISDataReader(path)
+            reader.load_data()
+            self._ais_reader = reader
+            self._on_mmsi_input_changed(self.ais_mmsi_edit.text())
             self.ais_load_status.setText("✅ AIS 数据加载成功")
             set_role(self.ais_load_status, "success")
             self._remember_ais_csv(path)
@@ -71,8 +80,20 @@ class AisOpsMixin:
             self.ais_load_status.setText(f"❌ 加载失败: {str(e)[:40]}")
             set_role(self.ais_load_status, "danger")
 
+    def _invalidate_ais(self):
+        """目标、文件或时间变化后，旧距离不能再参与计算。"""
+        if self.distance_m and hasattr(self, 'laser_distance_label'):
+            self.laser_distance_label.setText('--')
+        self.distance_m = 0.0
+        self._target_mmsi = ''
+        self._ais_tracking_active = False
+        if hasattr(self, 'ais_result_label'):
+            self.ais_result_label.setText("等待同步...")
+            set_role(self.ais_result_label, 'secondary')
+
     def _compute_ais_and_detect(self, silent=False):
         """框二按钮：根据MMSI + 图片拍摄时间，插值计算AIS距离，然后触发完整检测 (支持静默模式)"""
+        self._invalidate_ais()
         # ① 检查数据基础：图片已加载 OR 正在放视频
         is_video = hasattr(self, 'video_thread') and self.video_thread and self.video_thread.isRunning()
         if not self.current_image_path and not is_video:
@@ -104,7 +125,7 @@ class AisOpsMixin:
             target_time_ms = parse_timestamp_ms(ts_str)
 
         if target_time_ms is None:
-            # 无法解析时间 — 静默处理或简单提示
+            self._set_ais_error('拍摄时间无效，请先填写有效时间')
             return
 
         # ⑤ 插值计算距离
@@ -118,6 +139,10 @@ class AisOpsMixin:
 
         if distance_m is None:
             self._set_ais_error(f"❌ {msg}")
+            return
+
+        if not np.isfinite(distance_m) or distance_m <= 0:
+            self._set_ais_error('AIS 距离无效')
             return
 
         # ⑥ 成功 — 更新距离显示
@@ -204,6 +229,7 @@ class AisOpsMixin:
     def _auto_update_ais_distance(self):
         """核心：根据当前画面时间和当前 MMSI，自动更新 AIS 距离"""
         try:
+            self._invalidate_ais()
             # 1. 检查数据基础
             if not getattr(self, '_ais_reader', None) or not self._ais_reader.is_loaded:
                 return
@@ -227,7 +253,8 @@ class AisOpsMixin:
                 distance_m, msg = self._ais_reader.get_interpolated_distance_at_time(
                     mmsi, target_time_ms, max_time_diff_ms=300000
                 )
-                if distance_m:
+                if distance_m and np.isfinite(distance_m) and distance_m > 0:
+                    self._target_mmsi = mmsi
                     # ── 基本状态同步 ──
                     self.distance_m = distance_m
                     # 距离既然已经算出来了，就说明当前 MMSI + 画面时间
@@ -288,67 +315,52 @@ class AisOpsMixin:
             self.status_label.setText("⚠ 请先在「图片模式」下选择图片，再点击本按钮")
             return
 
-        # 确定使用的距离来源
-        use_dist = 0
-        source_name = "未获得有效距离"
-
-        # 1. 如果 AIS 锁定且有值 -> 优先用 AIS
-        #
-        # 判据是「有没有算出距离」，而不是「追踪锁标志」：
-        # 用户只填了 MMSI、距离已经自动同步并显示在界面上时，
-        # 追踪锁此前并没有置位，点这个按钮会被误判成"没有距离"而拒绝测量。
-        distance_source = None
-        if getattr(self, 'distance_m', 0) > 0:
-            use_dist = self.distance_m
-            source_name = "AIS 同步距离"
-            distance_source = 'ais'
-        # 2. 否则用**手动输入框里填的距离**（②手动参数修正 → 物理距离）
-        #
-        # 这一段以前是直接跳到 OCR 结果的，用户手动输了距离却仍被
-        # 判成"没有距离"（反馈的 bug）。手动填的距离优先级高于 OCR。
-        # 输入框读的是**当前文字**，所以即使用户填完还没点
-        # 「应用手动修正参数」也能生效。
-        else:
-            manual_mode = bool(
-                getattr(self, 'manual_override_checkbox', None)
-                and self.manual_override_checkbox.isChecked())
-            manual_dist = 0.0
-            if manual_mode:
-                widget = getattr(self, 'manual_input_widgets', {}).get('laser_distance')
-                raw = widget.text().strip() if widget is not None else ''
+        # distance_m 只保存当前 AIS 匹配值，绝不能把手动/OCR 距离写回其中。
+        use_dist = getattr(self, 'distance_m', 0)
+        source_name, distance_source = "AIS 同步距离", 'ais'
+        manual = getattr(self, 'manual_override_checkbox', None)
+        if manual and manual.isChecked():
+            try:
+                self._parse_manual_widgets()
+            except ValueError as exc:
+                self.status_label.setText(f'手动参数无效：{exc}')
+                return
+            widget = self.manual_input_widgets.get('laser_distance')
+            raw = widget.text().strip() if widget is not None else ''
+            dirty = getattr(self, '_manual_dirty_keys', set())
+            if 'timestamp' in dirty:
+                self.img_timestamp_label.setText(self.manual_input_widgets['timestamp'].text().strip())
+                self._auto_update_ais_distance()
+                use_dist = self.distance_m
+            if not use_dist and raw and 'laser_distance' in dirty:
                 try:
-                    manual_dist = float(raw) if raw else 0.0
-                except (TypeError, ValueError):
-                    manual_dist = 0.0
-                if manual_dist <= 0:
-                    # 输入框为空但已应用过手动参数时，用缓存里的值
-                    try:
-                        manual_dist = float(
-                            (getattr(self, 'manual_params', {}) or {})
-                            .get('laser_distance') or 0.0)
-                    except (TypeError, ValueError):
-                        manual_dist = 0.0
-
-            if manual_dist > 0:
-                use_dist = manual_dist
-                source_name = "手动输入距离"
-                distance_source = 'manual'
-            else:
-                # 3. 最后才回退到图中识别到的激光/OCR 距离
-                use_dist = self._extracted_params.get('laser_distance', 0)
-                source_name = "图中激光距离"
-                distance_source = 'ocr'
-
-        if use_dist <= 0:
-            self.status_label.setText(
-                "❌ 没有距离，无法计算高度"
-                "（AIS 未加载、②手动参数里也没填距离、图中也未识别到激光距离）")
+                    use_dist = float(raw)
+                except ValueError:
+                    use_dist = 0
+                if not np.isfinite(use_dist) or use_dist <= 0:
+                    self.status_label.setText("❌ 手动距离必须为有限正数")
+                    return
+                source_name, distance_source = "手动输入距离", 'manual'
+        if not use_dist:
+            use_dist = self._extracted_params.get('laser_distance') or 0
+            source_name, distance_source = "图中激光距离", 'ocr'
+            if self._extracted_params.get('laser_distance_source') in ('serial', 'network'):
+                source_name = "采集时硬件距离"
+                distance_source = self._extracted_params['laser_distance_source']
+        if not use_dist and getattr(self, 'use_hardware', False):
+            manager = self.hardware_manager
+            if manager.use_hardware_laser and manager.laser_interface.is_connected():
+                if manager.laser_interface.interface_type == 'simulated':
+                    self.status_label.setText("⚠ 模拟激光仅供联调，不能用于测量，请输入实测距离")
+                    return
+                use_dist = manager.get_laser_distance() or 0
+                source_name = "硬件测距"
+                distance_source = manager.laser_interface.interface_type
+        if not np.isfinite(use_dist) or use_dist <= 0:
+            self.status_label.setText("❌ 没有有效距离，无法计算高度，请检查 AIS、手动距离、OCR 或激光设备")
             return
 
-        self.status_label.setText(f"🚀 正在使用【{source_name}】{use_dist:.1f}m 重计算高度及展示结论...")
-
-        # ── 持久化：更新全局距离并激活"自动刷新"锁 ──
-        self.distance_m = use_dist
+        self.status_label.setText(f"正在使用【{source_name}】{use_dist:.1f}m 计算高度…")
         self._image_measurement_active = True
         # ①区"距离"标签同步显示，让用户看到这次用的是哪个距离
         if hasattr(self, 'laser_distance_label'):
@@ -368,6 +380,7 @@ class AisOpsMixin:
             from Core.utils.image_io import imread_unicode
             img = imread_unicode(file_path)
             if img is None:
+                self.status_label.setText("无法读取待测图片，请重新选择文件")
                 return
             # 记下当前待测图（姿态改正的匹配点要在它上面标注）
             self._current_measure_image = img
@@ -406,10 +419,11 @@ class AisOpsMixin:
                 extracted = dict(self._extracted_params) if hasattr(self, '_extracted_params') else {}
                 manual_params = self.current_manual_params()
                 m_params = dict(extracted)
-                dirty = getattr(self, '_manual_dirty_keys', set())
-                for k, v in (manual_params or {}).items():
-                    if v is not None or k in dirty:
-                        m_params[k] = v
+                if getattr(self, 'use_hardware', False) and not getattr(self, '_capture_params', None):
+                    for key, value in self.hardware_manager.read_measurement_params().items():
+                        if m_params.get(key) is None:
+                            m_params[key] = value
+                m_params.update(self._edited_params(manual_params))
 
                 # 使用提取参数或手动参数 + AIS距离
                 # 如果没有有效距离，尝试使用AIS进行插值（先插值再检测）
@@ -426,6 +440,7 @@ class AisOpsMixin:
                                 )
                                 if ais_dist is not None:
                                     use_distance = ais_dist
+                                    distance_source = 'ais'
                                     print(f"[AIS插值] 使用时间戳 {ocr_timestamp} 插值计算距离: {ais_dist:.1f}m")
 
                 # 先插值AIS距离，再执行检测（确保AIS距离立即生效）
@@ -484,6 +499,8 @@ class AisOpsMixin:
             self.update_ships_info(ships_info, roi_results)
             self._update_error_panel(ships_info)
             self._add_measurement_record(ships_info, params)
+            if getattr(self, '_measurement_write_error', ''):
+                return
             if roi_count:
                 self.status_label.setText(
                     f"✅ 检测完成：检测到 {len(ships_info)} 艘船舶"

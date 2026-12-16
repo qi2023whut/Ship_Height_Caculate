@@ -91,9 +91,8 @@ class ShipWaterlineDetector:
         # 实测相邻帧命中率仅 0.8 %，偶尔成立时落点偏低 4~10 px（= 高度偏高）。
         # 新判据看"整行相对相机的垂直位移"：船体随相机整体运动、水面偏离；
         # 阈值 = 船体参考带稳健水平 / flow_coh_k，随帧间运动量自动缩放。
-        # k 取 2.5：全视频高度标准差最小（0.486 m），且开头区段落点偏差
-        # 为负（不偏低 = 不会抬高高度）。
-        self.flow_coh_k = 2.5         # 阈值 = 船体参考带水平 / 该系数
+        # 调整 k 时须同时复测相邻帧、跨帧和视频开头的落点偏差。
+        self.flow_coh_k = 2.0         # 阈值 = 船体参考带水平 / 该系数
         self.flow_coh_pct = 85        # 船体参考带取分位数（稳健水平）
         self.flow_ref_margin_px = 20  # 参考带下沿距框底的行数
         self.flow_coh_sustain = 3     # 交界下面必须持续"偏离"的行数
@@ -318,7 +317,7 @@ class ShipWaterlineDetector:
         4. 阈值取**船体参考带**（框底以上一整段都是船体的行）的稳健水平，
            除以 ``flow_coh_k`` —— 判据随帧间运动量自动缩放，
            相机一动一动都不需要改参数；
-        5. 水线 = 自船体下沿往下**第一处**"相干 → 偏离"的行，
+        5. 自船体下沿往下找到第一段持续偏离带，靠近搜索起点时取中心行，
            且下面 ``flow_coh_sustain`` 行必须**持续偏离**
            （排除孤立的一行噪声）。
 
@@ -412,10 +411,8 @@ class ShipWaterlineDetector:
         search_lo = max(hull_lo, min(ch - 1, hull_hi - 1))
         # 交界必须落在搜索 ROI 之内（第二十七轮需求4），且不能超出
         # flow_max_below_anchor（那多半是远处的浪，不是这条船的水线）。
-        search_hi = min(ch - 1,
-                        roi_bottom_crop,
-                        max(anchor_crop, roi_bottom_crop)
-                        + self.flow_max_below_anchor)
+        search_hi = min(ch - 1, roi_bottom_crop - 1,
+                        anchor_crop + self.flow_max_below_anchor)
         if search_hi <= search_lo + 1:
             return None
 
@@ -441,7 +438,12 @@ class ShipWaterlineDetector:
         # 实测（相邻帧 150 帧）插值反而更差：偏差由 −1.0 px 变成 −1.6 px，
         # MAE 由 2.69 px 变成 3.05 px —— 因为这一行的相干位移本身是
         # 带噪的，线性插值会把交点拉偏。宁可给整行，也不要给一个假的精度。
-        y_global = float(cy1 + cross)
+        # 搜索起点处缺少完整的前置相干带，窗口内的水面运动可能向上扩散。
+        # 此时取持续偏离带的中心行。已有足够前置观测时保留首次越阈行。
+        boundary = cross
+        if cross - anchor_crop < sustain:
+            boundary = min(cross + sustain // 2, search_hi)
+        y_global = float(cy1 + boundary)
 
         # ---- 置信度 ----------------------------------------------------
         #

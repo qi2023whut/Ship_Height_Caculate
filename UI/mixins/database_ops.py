@@ -6,6 +6,7 @@
 方法体从原 UI/main_window.py 原样搬运，行为保持不变。
 """
 from .common import *  # noqa: F401,F403
+import math
 from UI.style import font_px, html_tokens
 
 
@@ -38,8 +39,16 @@ class DatabaseOpsMixin:
             if text:
                 try:
                     filters[key] = float(text)
-                except ValueError:
-                    filters[key] = None
+                except ValueError as exc:
+                    raise ValueError('高度筛选必须填写有效数字') from exc
+                if not math.isfinite(filters[key]) or filters[key] < 0:
+                    raise ValueError('高度筛选必须是大于等于 0 的有限数值')
+
+        if filters['start_time'] > filters['end_time']:
+            raise ValueError('开始时间不能晚于结束时间')
+        if (filters['min_height'] is not None and filters['max_height'] is not None
+                and filters['min_height'] > filters['max_height']):
+            raise ValueError('最小高度不能大于最大高度')
 
         source_type_text = self.db_source_type_combo.currentText()
         if source_type_text == "从图片截取":
@@ -71,6 +80,11 @@ class DatabaseOpsMixin:
             return ''
         try:
             idx = combo.currentIndex()
+            text = combo.currentText().strip()
+            # An editable QComboBox can retain the previous item index while
+            # the user types a new value. Only use itemData for an exact item.
+            if idx < 0 or text != combo.itemText(idx).strip():
+                return text
             if idx > 0:
                 return str(combo.itemData(idx) or '').strip()
             if idx == 0:
@@ -275,6 +289,9 @@ class DatabaseOpsMixin:
             self._update_db_summary(results)
             self._refresh_db_track_list()
             self.status_label.setText(f"查询完成，共找到 {len(results)} 条记录")
+        except ValueError as exc:
+            self.status_label.setText(f'查询条件无效：{exc}')
+            QMessageBox.warning(self, '查询条件无效', str(exc))
         except Exception as e:
             print(f"数据库查询错误: {e}")
             import traceback
@@ -407,6 +424,10 @@ class DatabaseOpsMixin:
         start_time = self.db_start_time.dateTime().toString("yyyy-MM-dd HH:mm:ss")
         end_time = self.db_end_time.dateTime().toString("yyyy-MM-dd HH:mm:ss")
 
+        if start_time > end_time:
+            QMessageBox.warning(self, '时间范围无效', '开始时间不能晚于结束时间')
+            return
+
         # 确认对话框（偏好里可以关掉）
         if self._pref_flag('confirm_delete', True):
             reply = QMessageBox.question(
@@ -436,25 +457,8 @@ class DatabaseOpsMixin:
         导出条件与表格上看到的**完全一致**（复用 _collect_db_filters），
         否则会出现"表格筛了 MMSI，导出却是全量"这种对不上的情况。
         """
-        filters = self._collect_db_filters()
-
         try:
-            # 查询数据库中的数据
-            results = self.db_manager.search_measurements(
-                start_time=filters['start_time'],
-                end_time=filters['end_time'],
-                min_height=filters['min_height'],
-                max_height=filters['max_height'],
-                source_type=filters['source_type'],
-                mmsi=filters['mmsi'],
-                track_uid=filters['track_uid'],
-                limit=100000  # 导出不限制数量
-            )
-
-            if not results:
-                QMessageBox.information(self, "提示", "查询范围内没有数据")
-                return
-
+            filters = self._collect_db_filters()
             # 选择保存路径
             from PyQt5.QtWidgets import QFileDialog
             from Core.utils.app_paths import get_export_dir
@@ -469,46 +473,11 @@ class DatabaseOpsMixin:
             if not file_path:
                 return  # 用户取消
 
-            # 写入CSV文件
-            def safe_float(val, fmt='.4f'):
-                """安全转换为浮点数格式字符串"""
-                if val is None or val == '' or val == '—':
-                    return '—'
-                try:
-                    return f"{float(val):{fmt}}"
-                except (ValueError, TypeError):
-                    return '—'
-
-            def safe_percent(val):
-                """安全转换为百分比格式字符串"""
-                if val is None or val == '' or val == '—':
-                    return '—'
-                try:
-                    return f"{float(val):.2%}"
-                except (ValueError, TypeError):
-                    return '—'
-
-            with open(file_path, 'w', encoding='utf-8-sig', newline='') as f:
-                # 写入表头
-                f.write("ID,来源,时间,MMSI,航迹,原始高度(m),改正高度(m),改正量(m),"
-                        "置信度,距离(m),焦距(mm),水平角(度),俯仰角(度),图片路径\n")
-
-                # 写入数据行
-                for row in results:
-                    source = "图片" if row.get('source_type') == 'image' else "视频"
-                    # 距离列的字段名是 laser_distance（表里就是这个列名）。
-                    # 早先这里写成 row.get('distance')，取不到值，
-                    # 导出的 CSV 距离列全是空值 —— 已修正。
-                    f.write(f"{row.get('id', '')},{source},{row.get('timestamp', '')},"
-                            f"{row.get('mmsi', '')},{row.get('track_uid', '')},"
-                            f"{safe_float(row.get('raw_height'))},"
-                            f"{safe_float(row.get('corrected_height'))},{safe_float(row.get('correction_amount'), '+.4f')},"
-                            f"{safe_percent(row.get('confidence'))},{safe_float(row.get('laser_distance'), '.1f')},"
-                            f"{safe_float(row.get('focal_length_mm'), '.1f')},{safe_float(row.get('pan_deg'), '.2f')},"
-                            f"{safe_float(row.get('tilt_deg'), '.2f')},{row.get('image_path', '')}\n")
-
-            self.status_label.setText(f"✅ 导出成功：已导出 {len(results)} 条记录到 {file_path}")
-            QMessageBox.information(self, "成功", f"已导出 {len(results)} 条记录到：\n{file_path}")
+            count = self.db_manager.export_measurements_csv(file_path, **filters)
+            if count:
+                self.status_label.setText(f"✅ 导出成功：已导出 {count} 条记录到 {file_path}")
+            else:
+                QMessageBox.information(self, "提示", "查询范围内没有数据")
 
         except Exception as e:
             print(f"导出CSV失败: {e}")
@@ -535,14 +504,40 @@ class DatabaseOpsMixin:
             # 2. 停止当前视频（如果有）
             self._force_stop_video()
 
-            # 3. 加载并显示图片
+            self._stop_extract_thread()
+            self._invalidate_ais()
+            self._video_session_ended = False
+            self._image_measurement_active = False
+            self._media_mode = 'image'
+            self._capture_params = {}
+            self._extracted_params_cache = {}
+            self._last_ships_info = []
+            self._last_roi_results = []
+            self._clear_manual_rois()
+            self._clear_erase_regions()
+            self.detector.reset_tracking(new_session=True)
+            self.detector.set_attitude_auto_reference(False)
+            self.manual_override_checkbox.setChecked(False)
+            self._manual_dirty_keys.clear()
+            self.manual_params = {}
+            for widget in self.manual_input_widgets.values():
+                widget.clear()
+            self.ais_mmsi_edit.clear()
             self.current_image_path = image_path
+            self.image_files = [image_path]
+            self.current_image_index = 0
+            self._update_image_navigation_buttons()
             from Core.utils.image_io import imread_unicode
-            self.show_frame(imread_unicode(image_path))
+            self._current_measure_image = imread_unicode(image_path)
+            if self._current_measure_image is None:
+                raise ValueError('无法解码历史图片')
+            self.show_frame(self._current_measure_image)
 
             # 4. 恢复并显示历史检测结果
             # 从数据库记录中恢复参数
             params = {
+                'timestamp': record.get('timestamp'),
+                'laser_distance': record.get('laser_distance'),
                 'f_mm': record.get('focal_length_mm'),
                 'fov_w_deg': record.get('fov_deg'),
                 'pan_deg': record.get('pan_deg'),
@@ -550,7 +545,7 @@ class DatabaseOpsMixin:
                 'valid': True
             }
 
-            # 更新UI上的参数显示
+            self._extracted_params = params.copy()
             self.update_camera_params(params)
 
             # 更新手动参数输入框（可选，为了方便用户查看）
@@ -582,6 +577,16 @@ class DatabaseOpsMixin:
                 if pan_edit is not None:
                     pan_edit.setText('{:.2f}/{:+.2f}'.format(
                         float(pan_val or 0.0), float(tilt_val or 0.0)))
+
+            self.manual_override_checkbox.setChecked(True)
+            self._manual_dirty_keys.update(k for k, w in widgets.items() if w.text().strip())
+            self.manual_params = self.current_manual_params()
+            # 历史数值作为手动复测输入，不能复用上一艘船的 AIS 距离。
+            mmsi = str(record.get('mmsi') or '')
+            if mmsi and mmsi != '0':
+                self.ais_mmsi_edit.setText(mmsi)
+                self._invalidate_ais()
+            self._extracted_params = {}
 
             # 5. 在"检测结果"文本框中显示历史高度信息
             # 由于我们只存了高度值，没有存完整的 ships_info 对象（如 bbox 等），

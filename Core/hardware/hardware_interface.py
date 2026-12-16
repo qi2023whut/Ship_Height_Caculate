@@ -13,11 +13,10 @@
   - 云台（串口 / 网络）：设备端上报 ``pan,tilt,zoom`` 逗号分隔的文本
     （**Pelco-D 本身没有位置反馈命令**，角度必须由设备端主动上报）；
   - 相机：``usb`` 用 OpenCV 打开设备（普通 USB 相机**不提供焦距/内参**，
-    仍需在"参数输入"里手填）；``gige`` 需要 GigE Vision SDK，
-    **当前版本未接入该协议**，连接会明确失败而不是假装成功。
+    仍需在"参数输入"里手填）；GigE 使用可选的 Basler pypylon。
 接入真实设备时若厂家协议不同，只需改 ``get_data()`` 里的解析部分。
 支持的硬件类型：激光测距仪（距离）、云台控制器（pan/tilt）、相机（图像源）。
-距离取值优先级：AIS → OCR → 手动 → 硬件测距（由检测器侧统一调度）。
+距离取值优先级：AIS → 手动 → OCR → 硬件测距（由检测器侧统一调度）。
 使用方法：``get_hardware_manager()`` → ``enable_hardware()`` → ``connect_hardware()``
 → ``get_laser_distance()`` / ``get_ptz_angles()`` / ``get_camera_params()``。
 """
@@ -110,6 +109,9 @@ class LaserRangeFinderInterface(BaseHardwareInterface):
         （``connect(interface_type="serial", port="COM3")``）；
         后者优先级更高 —— 否则调用方选了串口、实际连的却是模拟设备。
         """
+        if self.status.connected:
+            self.disconnect()
+        self.status.error_message = ''
         self.interface_type = kwargs.pop('interface_type', self.interface_type)
         try:
             if self.interface_type == "simulated":
@@ -155,6 +157,7 @@ class LaserRangeFinderInterface(BaseHardwareInterface):
         except Exception as e:
             self.status.connected = False
             self.status.error_message = str(e)
+            self.disconnect()
             print(f"[硬件接口] 激光测距仪连接失败: {e}")
             return False
 
@@ -205,10 +208,12 @@ class LaserRangeFinderInterface(BaseHardwareInterface):
                 if self.serial_port.in_waiting > 0:
                     line = self.serial_port.readline().decode('utf-8').strip()
                     # 解析数据（示例格式：$DIST,1234.5*M）
-                    if line.startswith('$DIST'):
+                    if line.startswith('$DIST,'):
                         parts = line.split(',')
                         if len(parts) >= 2:
-                            distance = float(parts[1])
+                            distance = float(parts[1].partition('*')[0])
+                            if not np.isfinite(distance) or distance <= 0:
+                                raise ValueError('串口距离无效')
                             self.status.last_update = time.time()
                             return {'distance': distance, 'quality': 1.0,
                                     'timestamp': time.time(), 'simulated': False}
@@ -228,7 +233,12 @@ class LaserRangeFinderInterface(BaseHardwareInterface):
                 except (socket.timeout, TimeoutError):
                     return {'distance': None, 'quality': 0.0,
                             'timestamp': time.time(), 'simulated': False}
-                distance = float(data.strip())
+                if not data:
+                    self.disconnect()
+                    raise ConnectionError('测距仪已断开')
+                distance = float(data.strip().splitlines()[-1])
+                if not np.isfinite(distance) or distance <= 0:
+                    raise ValueError('网络距离无效')
                 self.status.last_update = time.time()
                 return {'distance': distance, 'quality': 1.0,
                         'timestamp': time.time(), 'simulated': False}
@@ -271,6 +281,9 @@ class PTZControllerInterface(BaseHardwareInterface):
 
         ``interface_type`` 可在构造或调用时给出，调用时优先。
         """
+        if self.status.connected:
+            self.disconnect()
+        self.status.error_message = ''
         self.interface_type = kwargs.pop('interface_type', self.interface_type)
         try:
             if self.interface_type == "simulated":
@@ -311,6 +324,7 @@ class PTZControllerInterface(BaseHardwareInterface):
         except Exception as e:
             self.status.connected = False
             self.status.error_message = str(e)
+            self.disconnect()
             print(f"[硬件接口] 云台控制器连接失败: {e}")
             return False
 
@@ -374,7 +388,7 @@ class PTZControllerInterface(BaseHardwareInterface):
                                                         errors='ignore').strip()
                 except (socket.timeout, TimeoutError):
                     text = ''
-                return self._parse_report(text)
+                return self._parse_report(text.splitlines()[-1] if text else '')
 
         except Exception as e:
             self.status.error_message = str(e)
@@ -399,6 +413,9 @@ class PTZControllerInterface(BaseHardwareInterface):
             pan = float(parts[0])
             tilt = float(parts[1])
             zoom = float(parts[2]) if len(parts) > 2 and parts[2] else None
+            if not (np.isfinite(pan) and np.isfinite(tilt)) or (
+                    zoom is not None and (not np.isfinite(zoom) or zoom <= 0)):
+                raise ValueError('云台数据无效')
         except ValueError:
             self.status.error_message = (
                 f"云台上报包含非数值: {text!r}（应为 pan,tilt,zoom）")
@@ -427,8 +444,7 @@ class CameraInterface(BaseHardwareInterface):
     - ``simulated``：返回固定的占位内参，仅用于联调；
     - ``usb``：用 OpenCV **真实打开**设备，但普通 USB 相机**不提供焦距/内参**，
       所以 ``get_data()`` 拿不到内参，需要在"参数输入"里手填；
-    - ``gige``：**未接入** GigE Vision 协议（需要厂商 SDK），
-      连接会明确失败并说明原因，而不是假装连上。
+    - GigE 支持 pypylon 可识别的 Basler 相机，按设备 IP 连接。
     """
 
     def __init__(self, interface_type: str = "simulated"):
@@ -442,6 +458,9 @@ class CameraInterface(BaseHardwareInterface):
 
         ``interface_type`` 可在构造或调用时给出，调用时优先。
         """
+        if self.status.connected:
+            self.disconnect()
+        self.status.error_message = ''
         self.interface_type = kwargs.pop('interface_type', self.interface_type)
         try:
             if self.interface_type == "simulated":
@@ -453,14 +472,23 @@ class CameraInterface(BaseHardwareInterface):
                 return True
 
             elif self.interface_type == "gige":
-                camera_ip = kwargs.get('camera_ip', '192.168.1.100')
-                self.status.connected = False
-                self.status.device_name = ""
-                self.status.error_message = (
-                    f"GigE 相机({camera_ip}) 需要 GigE Vision SDK，"
-                    "当前版本未接入该协议；请改用 USB 相机或模拟模式")
-                print(f"[硬件接口] 相机: {self.status.error_message}")
-                return False
+                from ipaddress import IPv4Address
+                camera_ip = str(IPv4Address(kwargs.get('camera_ip', '192.168.1.100')))
+                try:
+                    from pypylon import pylon
+                except ImportError as exc:
+                    raise RuntimeError("请安装 pypylon 和 Basler 相机驱动") from exc
+                factory = pylon.TlFactory.GetInstance()
+                info = pylon.DeviceInfo()
+                info.SetDeviceClass('BaslerGigE')
+                info.SetIpAddress(camera_ip)
+                camera = pylon.InstantCamera(factory.CreateFirstDevice(info))
+                camera.Open()
+                self.capture = camera
+                self.status.connected = True
+                self.status.device_name = f"Basler GigE ({camera_ip})"
+                self.status.last_update = time.time()
+                return True
 
             elif self.interface_type == "usb":
                 import cv2
@@ -497,13 +525,40 @@ class CameraInterface(BaseHardwareInterface):
         """断开相机连接"""
         if self.capture is not None:
             try:
-                self.capture.release()
+                if self.interface_type == 'gige':
+                    self.capture.Close()
+                else:
+                    self.capture.release()
             except Exception:
                 pass
             self.capture = None
         self.status.connected = False
         print("[硬件接口] 相机: 已断开连接")
         return True
+
+    def capture_frame(self) -> np.ndarray:
+        """采集一张 BGR 原图，独立于 SDK 缓冲区。"""
+        if not self.status.connected or self.capture is None:
+            raise RuntimeError("请连接 USB 或 Basler GigE 实体相机")
+        try:
+            if self.interface_type == 'gige':
+                from pypylon import pylon
+                with self.capture.GrabOne(2500) as result:
+                    if not result.GrabSucceeded():
+                        raise RuntimeError(result.GetErrorDescription())
+                    converter = pylon.ImageFormatConverter()
+                    converter.OutputPixelFormat = pylon.PixelType_BGR8packed
+                    frame = converter.Convert(result).GetArray().copy()
+            else:
+                ok, frame = self.capture.read()
+                if not ok or frame is None or not frame.size:
+                    raise RuntimeError("USB 相机未返回有效图像")
+            self.status.last_update = time.time()
+            self.status.error_message = ''
+            return frame
+        except Exception as exc:
+            self.status.error_message = str(exc)
+            raise
 
     def get_data(self) -> Dict[str, Any]:
         """
@@ -569,7 +624,7 @@ class HardwareManager:
 
     统一管理所有硬件接口，提供统一的参数获取接口。
 
-    距离的优先级（AIS → OCR → 手动 → 硬件）在**检测器侧**统一调度
+    距离的优先级（AIS → 手动 → OCR → 硬件）在**检测器侧**统一调度
     （``Core/measurement/detector.py`` 的 ``laser_distance_source``），
     本管理器只负责"硬件读数"这一件事，不再维护一份手动参数。
     """
@@ -587,6 +642,8 @@ class HardwareManager:
 
     def enable_hardware(self, hardware_type: HardwareType, enable: bool = True):
         """启用/禁用指定硬件"""
+        if not enable:
+            self.disconnect_hardware(hardware_type)
         if hardware_type == HardwareType.LASER_RANGEFINDER:
             self.use_hardware_laser = enable
         elif hardware_type == HardwareType.PTZ_CONTROLLER:
@@ -677,6 +734,22 @@ class HardwareManager:
                 result['dist_coeffs'] = hw_data['dist_coeffs']
 
         return result
+
+    def read_measurement_params(self, include_distance: bool = False) -> Dict[str, Any]:
+        """仅读取已连接的真实设备，联调占位值不得混入正式测量。"""
+        params = {}
+        ptz = self.ptz_interface
+        if self.use_hardware_ptz and ptz.is_connected() and ptz.interface_type != 'simulated':
+            report = ptz.get_data()
+            for key, name in [('pan', 'pan_deg'), ('tilt', 'tilt_deg'), ('zoom', 'zoom_ratio')]:
+                if report.get(key) is not None:
+                    params[name] = report[key]
+        if include_distance and self.laser_interface.interface_type != 'simulated':
+            distance = self.get_laser_distance()
+            if distance:
+                params['laser_distance'] = distance
+                params['laser_distance_source'] = self.laser_interface.interface_type
+        return params
 
     def get_all_params(self) -> Dict[str, Any]:
         """

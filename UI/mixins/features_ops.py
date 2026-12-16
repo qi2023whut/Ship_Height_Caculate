@@ -11,10 +11,22 @@ from .common import *  # noqa: F401,F403
 class FeaturesOpsMixin:
     """功能开关：超分 / 光流 / 增强与状态刷新"""
 
+    def _exclusive_method(self, options):
+        # 这两类算法每次只执行一种，不允许勾选多个却只运行其中一个。
+        selected = self.sender()
+        if selected in options and selected.isChecked():
+            for item in options:
+                if item is not selected:
+                    previous = item.blockSignals(True)
+                    item.setChecked(False)
+                    item.blockSignals(previous)
+
     def _toggle_feature_sr(self, checked=None):
         """切换超分辨率功能"""
         # 收集具体的方法
         methods = []
+        self._exclusive_method((self.sr_bicubic_checkbox, self.sr_lanczos_checkbox,
+                                self.sr_inter_area_checkbox))
         if self.sr_bicubic_checkbox.isChecked(): methods.append('bicubic')
         if self.sr_lanczos_checkbox.isChecked(): methods.append('lanczos')
         if self.sr_inter_area_checkbox.isChecked(): methods.append('inter_area')
@@ -52,6 +64,7 @@ class FeaturesOpsMixin:
         """切换光流法功能"""
         # 收集具体的方法
         methods = []
+        self._exclusive_method((self.optical_lk_checkbox, self.optical_farneback_checkbox))
         if self.optical_lk_checkbox.isChecked(): methods.append('lk')
         if self.optical_farneback_checkbox.isChecked(): methods.append('fb')
 
@@ -277,14 +290,21 @@ class FeaturesOpsMixin:
         if combo is None:
             return
         path = combo.itemData(index) if 0 <= index < combo.count() else None
-        self.enable_features['segmentation_model'] = path
+        previous = self.enable_features.get('segmentation_model')
 
         detector = getattr(self, 'detector', None)
         if detector is not None and hasattr(detector, 'set_segmentation_model'):
             try:
                 detector.set_segmentation_model(path)
+                if getattr(detector, 'segmentation_model_path', path) != path:
+                    raise ValueError('无法加载所选分割权重')
             except Exception as exc:
-                print(f"[分割] 切换分割模型失败: {exc}")
+                combo.blockSignals(True)
+                combo.setCurrentIndex(combo.findData(previous))
+                combo.blockSignals(False)
+                self.status_label.setText(f"分割模型切换失败：{exc}")
+                return
+        self.enable_features['segmentation_model'] = path
 
         self._update_segmentation_status()
         self._refresh_current_detection()
@@ -323,20 +343,17 @@ class FeaturesOpsMixin:
 
     def _refresh_current_detection(self):
         """当功能开关变化时，刷新当前显示的检测结果（针对静态图像和视频）"""
+        if getattr(self, '_rebuilding_ui', False):
+            return
+        thread = getattr(self, 'video_thread', None)
+        if thread and thread.isRunning():
+            if thread.pause:
+                thread.request_detect()
+            return
         if hasattr(self, 'current_image_path') and self.current_image_path:
-            # 如果是视频模式，不在此处处理（视频线程已实时处理增强）
-            is_video = hasattr(self, 'video_thread') and self.video_thread and self.video_thread.isRunning()
-            if is_video:
-                return
-
             # 图片模式：检查是否有检测结果需要刷新
-            has_prior_detection = hasattr(self, '_last_ships_info') and self._last_ships_info
-            if getattr(self, '_image_measurement_active', False) or has_prior_detection:
-                self._detect_with_distance(self.current_image_path, self.distance_m)
-            else:
-                # 如果没有测量任务锁，只做基础预览（如超分或增强的图片预览，不带结果框，除非是第一遍识别）
-                # 由于 _detect_image 现在已经包含了 Phase-1，这里保持默认静默，避免重复浪费时间
-                pass
+            if getattr(self, '_image_measurement_active', False):
+                self._on_main_measure_clicked()
 
     def _update_feature_status(self):
         """更新功能状态显示"""

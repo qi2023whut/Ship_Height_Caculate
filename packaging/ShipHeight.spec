@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import ast
 import importlib.util
 import os
 import sys
@@ -22,6 +23,9 @@ hiddenimports = [
     "PyQt5.QtCore",
     "PyQt5.QtGui",
     "PyQt5.QtWidgets",
+    # Matplotlib 3.11 imports QtSvg in qt_compat.  Matplotlib is copied
+    # below rather than analyzed, so PyInstaller cannot discover this edge.
+    "PyQt5.QtSvg",
     "glob",
     "abc",
     "argparse",
@@ -110,6 +114,19 @@ stdlib_excludes = {
     "turtle",
     "venv",
 }
+
+# Preserve public lazy exports in the frozen application. Their targets are
+# declared as data in __init__, so static import analysis cannot see them.
+for package in ("Core", "Core.measurement", "Core.utils"):
+    init_path = os.path.join(project_root, *package.split('.'), '__init__.py')
+    with open(init_path, encoding='utf-8') as stream:
+        tree = ast.parse(stream.read())
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == '_EXPORT_MODULES'
+                for target in node.targets)):
+            hiddenimports += [importlib.util.resolve_name(module, package)
+                              for module in ast.literal_eval(node.value)]
 hiddenimports += sorted(
     name
     for name in getattr(sys, "stdlib_module_names", set())
@@ -192,6 +209,10 @@ add_dir(os.path.join(project_root, "assets"), "assets")
 for pkg in [
     "torch",
     "torchgen",
+    "pypylon",
+    "serial",
+    "ruamel",
+    "markupsafe",
     "torchvision",
     "ultralytics",
     "ultralytics_thop",
@@ -203,6 +224,7 @@ for pkg in [
     "rapidocr_onnxruntime",
     "PIL",
     "matplotlib",
+    "mpl_toolkits",
     "pyparsing",
     "cycler",
     "contourpy",
@@ -287,6 +309,7 @@ a = Analysis(
     excludes=[
         "torch",
         "torchvision",
+        "pypylon",
         "ultralytics",
         "ultralytics_thop",
         "cv2",

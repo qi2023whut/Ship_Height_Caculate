@@ -3,8 +3,8 @@
 一次性跑完所有验收/自检套件，输出逐套件结果与总计。
 
 用法：
-    D:/Anaconda_XQQ/envs/ship/python.exe tools/run_acceptance_battery.py
-    D:/Anaconda_XQQ/envs/ship/python.exe tools/run_acceptance_battery.py --log logs/battery_round10.log
+    python tools/run_acceptance_battery.py
+    python tools/run_acceptance_battery.py --log logs/battery_round10.log
 
 退出码：0 = 全部通过；1 = 有失败项。
 """
@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-#: 参与"断言项数"统计的计数套件（34 个）
+#: 参与"断言项数"统计的计数套件
 COUNTED_SUITES = [
     'acceptance_test.py',
     'acceptance_chain.py',
@@ -98,6 +98,9 @@ def main(argv=None):
     if args.only:
         suites = [s for s in suites if args.only in s]
 
+    if not suites:
+        ap.error('未匹配到验收套件，请检查 --only')
+
     env = dict(os.environ)
     env.setdefault('QT_QPA_PLATFORM', 'offscreen')
     env['PYTHONIOENCODING'] = 'utf-8'
@@ -106,6 +109,7 @@ def main(argv=None):
     log = io.open(args.log, 'w', encoding='utf-8') if args.log else None
     total_pass = total_fail = 0
     rows = []
+    failed_suites = set()
 
     for name in suites:
         path = os.path.join(ROOT, 'tools', name)
@@ -114,6 +118,8 @@ def main(argv=None):
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         text = proc.stdout.decode('utf-8', errors='replace')
         passed, failed = _count_assertions(text)
+        if proc.returncode or failed or (name in COUNTED_SUITES and not passed):
+            failed_suites.add(name)
         if name in COUNTED_SUITES:
             total_pass += passed
             total_fail += failed
@@ -121,6 +127,7 @@ def main(argv=None):
 
         if log:
             log.write(f'===== {name}\n{text}\nexit={proc.returncode}\n')
+            log.flush()
         print(f'===== {name}  →  {passed} 项 / 失败 {failed} 项 '
               f'(exit={proc.returncode}, {time.time() - t0:.1f}s)')
 
@@ -129,14 +136,15 @@ def main(argv=None):
         for name, p, f, rc, dt in rows:
             log.write(f'{name}: {p} 项 / 失败 {f} 项 / exit={rc}\n')
         log.write(f'计数套件合计：{total_pass} 项断言，失败 {total_fail} 项\n')
+        log.write(f'失败或无有效结果的套件：{sorted(failed_suites)}\n')
         log.close()
 
     print('\n===== 汇总 =====')
     for name, p, f, rc, dt in rows:
-        flag = 'OK ' if rc == 0 else 'FAIL'
+        flag = 'OK ' if name not in failed_suites else 'FAIL'
         print(f'  {flag} {name:<34} {p:>4} 项 / 失败 {f:>3} / exit={rc}')
     print(f'\n计数套件合计：{total_pass} 项断言，失败 {total_fail} 项')
-    return 1 if total_fail else 0
+    return 1 if failed_suites else 0
 
 
 if __name__ == '__main__':

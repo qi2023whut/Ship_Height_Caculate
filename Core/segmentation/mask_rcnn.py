@@ -121,6 +121,9 @@ class YoloSegBackend:
         if model_path:
             return [model_path] if os.path.exists(model_path) else []
 
+        # 与下拉框使用相同的优先级，包括 PyInstaller 的 _internal/models。
+        from ..utils.app_paths import list_segmentation_model_files
+        selected = [path for _, path in list_segmentation_model_files()]
         root = cls._project_root()
         found: List[str] = []
         for sub in _SEARCH_DIRS:
@@ -136,7 +139,7 @@ class YoloSegBackend:
                     continue
                 found.append(os.path.join(d, name))
         found.sort(key=lambda p: (_model_rank(os.path.basename(p)), p))
-        return found
+        return selected + [path for path in found if path not in selected]
 
     # ------------------------------------------------------------------
     @property

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import sys
 from typing import List, Optional
 
@@ -280,9 +281,14 @@ class SettingsPanel(QWidget):
         self.open_data_btn = QPushButton("打开数据目录")
         self.open_data_btn.setProperty("variant", "secondary")
         self.open_data_btn.clicked.connect(self._on_open_data_dir)
+        self.backup_btn = QPushButton("备份数据库")
+        self.backup_btn.setProperty("variant", "secondary")
+        self.backup_btn.setToolTip("备份全部测量、航迹、统计与预警数据，测量可以继续进行")
+        self.backup_btn.clicked.connect(self._on_backup_database)
+        self._backup_thread = None
         self.save_prefs_btn = QPushButton("保存设置")
         self.save_prefs_btn.clicked.connect(self._on_save_prefs)
-        for b in (self.export_btn, self.open_data_btn, self.save_prefs_btn):
+        for b in (self.export_btn, self.backup_btn, self.open_data_btn, self.save_prefs_btn):
             data_btn.addWidget(b)
         data_btn.addStretch()
         data_layout.addLayout(data_btn)
@@ -370,65 +376,42 @@ class SettingsPanel(QWidget):
 
     def _on_apply_paths(self) -> None:
         """把界面上的路径设置真正应用下去（并保存）"""
-        from Core.utils.app_paths import apply_path_overrides
+        from Core.utils.app_paths import apply_path_overrides, resolve_database_path
 
-        db_path = self.db_path_edit.text().strip()
-        logs_dir = self.logs_dir_edit.text().strip()
-        export_dir = self.export_dir_edit.text().strip()
-
-        # 目录不存在就建出来，免得后面写库失败
-        for folder in (logs_dir, export_dir):
-            if folder:
-                try:
-                    os.makedirs(folder, exist_ok=True)
-                except Exception as exc:
-                    QMessageBox.warning(self, '设置', f'无法创建目录 {folder}：{exc}')
-                    return
-
-        apply_path_overrides({
-            'db_path': db_path,
-            'logs_dir': logs_dir,
-            'export_dir': export_dir,
-        })
-
-        self.prefs.db_path = db_path
-        self.prefs.logs_dir = logs_dir
-        self.prefs.export_dir = export_dir
-        self.prefs.save()
-
-        # 数据库要**立即**切到新位置，否则界面还查旧库
-        switched = True
+        paths = {
+            'db_path': self.db_path_edit.text().strip(),
+            'logs_dir': self.logs_dir_edit.text().strip(),
+            'export_dir': self.export_dir_edit.text().strip(),
+        }
         db = getattr(self.window, 'db_manager', None) or self.db_manager
-        if db is not None and db_path:
-            switched = db.switch_path(db_path)
-            if switched:
-                try:
-                    db.upgrade_database()
-                except Exception:
-                    pass
-                self.db_manager = db
-                try:
-                    self.window.db_manager = db
-                except Exception:
-                    pass
-                # 各面板都持有 db_manager 引用，得一起换掉
-                for attr in ('stats_panel', 'alert_panel'):
-                    panel = getattr(self.window, attr, None)
-                    if panel is not None:
-                        try:
-                            panel.db_manager = db
-                        except Exception:
-                            pass
+        old_paths = {key: getattr(self.prefs, key) for key in paths}
+        old_db = db.db_path if db else None
+        try:
+            for folder in (paths['logs_dir'], paths['export_dir']):
+                if folder:
+                    os.makedirs(folder, exist_ok=True)
+                    with tempfile.TemporaryFile(dir=folder):
+                        pass
+            target = resolve_database_path(paths['db_path'])
+            if db is None or not db.switch_path(target):
+                raise OSError(f'无法打开或写入数据库 {target}')
+            self.prefs.update(**paths)
+            if not self.prefs.save():
+                raise OSError('无法保存偏好文件')
+        except Exception as exc:
+            self.prefs.update(**old_paths)
+            if db and old_db != db.db_path and not db.switch_path(old_db):
+                exc = OSError(f'{exc}，原数据库恢复失败，请停止测量并检查存储')
+            QMessageBox.warning(self, '设置', f'应用存储路径失败：{exc}')
+            return
+
+        apply_path_overrides(paths)
+        self.db_manager = db
         self.refresh_info()
         self._refresh_storage_hint()
-        if switched:
-            QMessageBox.information(
-                self, '设置',
-                '存储路径已应用并保存。\n'
-                f'数据库：{db_path or "默认位置"}\n'
-                '提示：切换数据库后，旧的测量记录仍在原数据库文件里。')
-        else:
-            QMessageBox.warning(self, '设置', '切换数据库失败，请检查路径是否可写。')
+        self._sync_prefs_to_window()
+        QMessageBox.information(
+            self, '设置', f'存储路径已应用并保存。\n数据库：{target}\n旧记录仍在原数据库中。')
 
     def _on_reset_paths(self) -> None:
         """清空三个输入框并回到默认位置"""
@@ -532,20 +515,15 @@ class SettingsPanel(QWidget):
                 setattr(self.prefs, attr, bool(widget.isChecked()))
             except Exception:
                 pass
-        for attr, edit in (
-            ('db_path', self.db_path_edit),
-            ('logs_dir', self.logs_dir_edit),
-            ('export_dir', self.export_dir_edit),
-        ):
-            try:
-                setattr(self.prefs, attr, edit.text().strip())
-            except Exception:
-                pass
         return self.prefs
 
     def _on_save_prefs(self) -> None:
         """保存偏好到磁盘"""
         self._collect_prefs()
+        if any(getattr(self.prefs, key) != getattr(self, key + '_edit').text().strip()
+               for key in ('db_path', 'logs_dir', 'export_dir')):
+            self._on_apply_paths()
+            return
         if self.prefs.save():
             self._sync_prefs_to_window()
             QMessageBox.information(self, '设置', '设置已保存。')
@@ -564,9 +542,8 @@ class SettingsPanel(QWidget):
         try:
             combo = getattr(win, 'freq_combo', None)
             if combo is not None:
-                combo.blockSignals(True)
+                # 与顶栏操作共用信号，立即更新检测器和正在播放的视频。
                 combo.setCurrentIndex(combo.findData(int(self.prefs.detect_hz)))
-                combo.blockSignals(False)
         except Exception:
             pass
 
@@ -683,15 +660,6 @@ class SettingsPanel(QWidget):
         if self.db_manager is None:
             QMessageBox.warning(self, '设置', '数据库未初始化。')
             return
-        try:
-            rows = self.db_manager.search_measurements(limit=1000000)
-        except Exception as exc:
-            QMessageBox.warning(self, '设置', f'读取数据库失败：{exc}')
-            return
-        if not rows:
-            QMessageBox.information(self, '设置', '数据库里还没有测量记录。')
-            return
-
         from Core.utils.app_paths import get_export_dir
         default_csv = os.path.join(get_export_dir(), 'measurements_all.csv')
         path, _ = QFileDialog.getSaveFileName(
@@ -699,24 +667,11 @@ class SettingsPanel(QWidget):
         if not path:
             return
         try:
-            import csv
-            with open(path, 'w', newline='', encoding='utf-8-sig') as fh:
-                writer = csv.writer(fh)
-                writer.writerow(['记录号', '来源', '时间', 'MMSI', '原始高度(m)',
-                                 '改正高度(m)', '改正量(m)', '置信度', '距离(m)',
-                                 '焦距(mm)', '水平角(°)', '俯仰角(°)', '图片路径'])
-                for r in rows:
-                    writer.writerow([
-                        r.get('id', ''), r.get('source_type', ''),
-                        r.get('timestamp', ''), r.get('mmsi', ''),
-                        r.get('raw_height', ''), r.get('corrected_height', ''),
-                        r.get('correction_amount', ''), r.get('confidence', ''),
-                        r.get('laser_distance', ''), r.get('focal_length_mm', ''),
-                        r.get('pan_deg', ''), r.get('tilt_deg', ''),
-                        r.get('image_path', ''),
-                    ])
-            QMessageBox.information(self, '设置',
-                                    f'已导出 {len(rows)} 条记录到\n{path}')
+            count = self.db_manager.export_measurements_csv(path)
+            if count:
+                QMessageBox.information(self, '设置', f'已导出 {count} 条记录到\n{path}')
+            else:
+                QMessageBox.information(self, '设置', '数据库里还没有测量记录。')
         except Exception as exc:
             QMessageBox.warning(self, '设置', f'导出失败：{exc}')
 
@@ -724,4 +679,57 @@ class SettingsPanel(QWidget):
         """在文件管理器里打开项目内的数据根目录（DataBase/）"""
         from Core.utils.app_paths import get_storage_root
         _open_in_explorer(get_storage_root())
+
+    def _on_backup_database(self) -> None:
+        if self.db_manager is None or self._backup_thread is not None:
+            return
+        try:
+            from datetime import datetime
+            from Core.utils.app_paths import get_export_dir
+            from .threads.database import DatabaseBackupThread
+            default_path = os.path.join(
+                get_export_dir(), f'ship_backup_{datetime.now():%Y%m%d_%H%M%S}.db')
+            path, _ = QFileDialog.getSaveFileName(
+                self, '备份数据库', default_path, 'SQLite 数据库 (*.db)')
+            if not path:
+                return
+            if not path.lower().endswith(('.db', '.sqlite', '.sqlite3')):
+                path += '.db'
+            worker = DatabaseBackupThread(self.db_manager, path, self)
+            self._closing = False
+            self._backup_thread = worker
+            worker.finished.connect(self._on_backup_finished)
+            worker.finished.connect(worker.deleteLater)
+            self.backup_btn.setText('正在备份…')
+            for button in (self.backup_btn, self.apply_paths_btn, self.reset_paths_btn):
+                button.setEnabled(False)
+            worker.start()
+        except Exception as exc:
+            self._backup_thread = None
+            self.backup_btn.setText('备份数据库')
+            for button in (self.backup_btn, self.apply_paths_btn, self.reset_paths_btn):
+                button.setEnabled(True)
+            QMessageBox.warning(self, '备份失败', str(exc))
+
+    def _on_backup_finished(self) -> None:
+        worker = self._backup_thread
+        if worker is None:
+            return
+        self._backup_thread = None
+        self.backup_btn.setText('备份数据库')
+        for button in (self.backup_btn, self.apply_paths_btn, self.reset_paths_btn):
+            button.setEnabled(True)
+        if getattr(self, '_closing', False):
+            return
+        if worker.success:
+            QMessageBox.information(self, '备份完成', f'数据库已完整备份到：\n{worker.target}')
+        elif not worker.cancelled:
+            QMessageBox.warning(self, '备份失败', worker.error)
+
+    def stop_background_tasks(self) -> None:
+        self._closing = True
+        worker = self._backup_thread
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            worker.wait()
 

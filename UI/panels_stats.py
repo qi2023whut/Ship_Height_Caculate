@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import os
+import traceback
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PyQt5.QtCore import Qt, QTimer
@@ -45,14 +46,33 @@ C_TEXT = '#1C1C1E'
 C_TEXT2 = '#3C3C43'
 C_BG = '#FFFFFF'
 
+_MPL_ERROR = ''
+
+
+def _report_chart_error() -> str:
+    """Keep the traceback available even in a windowed executable."""
+    detail = traceback.format_exc()
+    try:
+        from Core.utils.app_paths import get_debug_log_path
+        path = get_debug_log_path('charts.log')
+        with open(path, 'a', encoding='utf-8') as stream:
+            stream.write(detail + '\n')
+        return path
+    except Exception:
+        return detail.strip().splitlines()[-1]
+
 
 def _setup_matplotlib() -> bool:
     """配置 matplotlib（Qt 后端 + 中文字体），返回是否可用"""
+    global _MPL_ERROR
     try:
         import matplotlib
-        matplotlib.use('QtAgg', force=False)
         from matplotlib import rcParams
+        # Use the embedded canvas directly. Switching pyplot's global backend
+        # can fail when another library has already selected a backend.
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: F401
     except Exception:
+        _MPL_ERROR = _report_chart_error()
         return False
     try:
         rcParams['font.sans-serif'] = [
@@ -277,7 +297,7 @@ class AccuracyStatsPanel(QWidget):
         self.kpi_cards = {
             'samples': _KpiCard('样本数'),
             'grade': _KpiCard('综合评级'),
-            'rel': _KpiCard('平均相对误差'),
+            'rel': _KpiCard('平均绝对相对误差'),
             'pass': _KpiCard('合格率'),
             'rmse': _KpiCard('RMSE'),
             'jitter': _KpiCard('时序抖动'),
@@ -356,7 +376,9 @@ class AccuracyStatsPanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
 
         if not _HAS_MPL:
-            placeholder = QLabel('未安装 matplotlib，无法绘制图表')
+            placeholder = QLabel('图表组件加载失败\n' + _MPL_ERROR)
+            placeholder.setWordWrap(True)
+            placeholder.setTextInteractionFlags(Qt.TextSelectableByMouse)
             placeholder.setAlignment(Qt.AlignCenter)
             placeholder.setProperty('role', 'caption')
             layout.addWidget(placeholder)
@@ -388,7 +410,10 @@ class AccuracyStatsPanel(QWidget):
             holder._figure = figure
             holder._canvas = canvas
         except Exception:
-            placeholder = QLabel('matplotlib 后端初始化失败')
+            detail = _report_chart_error()
+            placeholder = QLabel('图表画布初始化失败\n' + detail)
+            placeholder.setWordWrap(True)
+            placeholder.setTextInteractionFlags(Qt.TextSelectableByMouse)
             placeholder.setAlignment(Qt.AlignCenter)
             layout.addWidget(placeholder)
             holder._figure = None
@@ -558,8 +583,14 @@ class AccuracyStatsPanel(QWidget):
 
     def set_session(self, session_id: str) -> None:
         """切换统计会话（切换视频时调用）"""
-        self._session_id = session_id or ''
+        session_id = session_id or ''
+        if session_id != self._session_id:
+            self._samples.clear()
+            self._live_points.clear()
+        self._session_id = session_id
         self.collector.reset()
+        self._render()
+        self._draw_live_curve()
 
     # 注：第二十五轮起删除了 `set_selected_track()` ——
     # 「选中航迹」统计范围已整条移除，数据库页的「统计选中航迹」按钮
@@ -570,15 +601,12 @@ class AccuracyStatsPanel(QWidget):
     # ------------------------------------------------------------------
     def refresh(self) -> None:
         """从数据库重新加载样本并重绘"""
-        if self.db_manager is None:
+        if self.db_manager is None or not self._session_id:
             self._render()
             return
         try:
             # 统计范围固定为「当前会话」（第二十六轮）
-            if self._session_id:
-                rows = self.db_manager.query_metric_samples(session_id=self._session_id)
-            else:
-                rows = self.db_manager.query_metric_samples()
+            rows = self.db_manager.query_metric_samples(session_id=self._session_id)
         except Exception as exc:
             print(f"[精度统计] 读取指标样本失败: {exc}")
             rows = list(self._samples)
@@ -638,18 +666,18 @@ class AccuracyStatsPanel(QWidget):
         第二十六轮：范围固定为「当前会话」，
         因此「清空」**只删当前会话**的样本，不会误删历史测量。
         """
+        if self.db_manager is not None and self._session_id:
+            try:
+                self.db_manager.clear_metrics(session_id=self._session_id)
+            except Exception as exc:
+                print(f"[精度统计] 清空指标失败: {exc}")
+                self.status_label.setText(f'清空失败，原统计已保留：{exc}')
+                return
         self._samples.clear()
         self._live_points.clear()
         self.collector.reset()
-        if self.db_manager is not None:
-            try:
-                if self._session_id:
-                    self.db_manager.clear_metrics(session_id=self._session_id)
-                else:
-                    self.db_manager.clear_metrics()
-            except Exception as exc:
-                print(f"[精度统计] 清空指标失败: {exc}")
         self._render()
+        self._draw_live_curve()
 
     # ------------------------------------------------------------------
     # 渲染
@@ -756,8 +784,8 @@ class AccuracyStatsPanel(QWidget):
 
         if summary.mean_rel_error is not None:
             cards['rel'].set_value(
-                f'{summary.mean_rel_error * 100:+.2f}%',
-                f'最大 {summary.max_rel_error * 100:+.2f}%' if summary.max_rel_error is not None else '',
+                f'{summary.mean_rel_error * 100:.2f}%',
+                f'最大 {summary.max_rel_error * 100:.2f}%' if summary.max_rel_error is not None else '',
                 'success' if abs(summary.mean_rel_error) <= REL_ERROR_PASS else 'danger')
         else:
             cards['rel'].set_value('--', '需要参考真值', 'secondary')
@@ -1156,7 +1184,8 @@ class AccuracyStatsPanel(QWidget):
             ))
 
         # ---- 第二行右：绝对误差分布（高度）----
-        abs_err = [abs(float(v)) for v in rel if v is not None]
+        abs_err = [abs(float(s['abs_error'])) for s in samples
+                   if s.get('abs_error') is not None]
         if abs_err:
             self._plot(self.canvas_hist, '绝对误差分布（高度）', lambda ax: (
                 ax.hist(abs_err, bins=min(20, max(4, len(abs_err))),

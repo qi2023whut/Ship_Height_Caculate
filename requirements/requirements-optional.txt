@@ -20,3 +20,6 @@ torchvision>=0.15
 # ── 图像配准（SIFT/ORB 之外的补充特征子）──
 # opencv-python 已含 SIFT；此项仅在需要 contrib 模块时安装：
 #   pip install opencv-contrib-python
+
+# Basler GigE 相机采集（需要兼容的相机和驱动）
+pypylon

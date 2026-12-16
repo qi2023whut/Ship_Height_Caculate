@@ -15,6 +15,7 @@
 
 版本：v2.0
 """
+import os
 import sys
 
 from PyQt5.QtCore import QRect
@@ -121,7 +122,9 @@ class ShipHeightMainWindow(
         self.use_hardware = False  # 硬件使能开关
 
         # 数据库管理器
-        self.db_manager = DatabaseManager()
+        # 航迹、预警、测量和查询必须共用一个管理器，才能一起切换存储位置。
+        store = getattr(self.detector, 'track_store', None)
+        self.db_manager = getattr(store, 'db', None) or DatabaseManager()
 
         # 图片切换相关
         self.current_image_path = None
@@ -178,8 +181,6 @@ class ShipHeightMainWindow(
         # 初始化UI
         self._init_ui()
 
-        # 把磁盘上的偏好灌到界面上（检测频率、上次目录等）
-        self._apply_preferences_to_ui()
 
         # ── 屏幕自适应（第二十九轮需求3 → 第三十一轮需求1 重做）────
         # 第三十一轮起改用**主流软件的处理方式**：不再按屏幕大小整体放大
@@ -229,6 +230,9 @@ class ShipHeightMainWindow(
                 print("[分割] models/ 目录下未发现分割权重，将尝试自动搜索")
         except Exception as exc:
             print(f"[分割] 扫描 models/ 目录失败: {exc}")
+
+        # 先填充权重列表，再恢复选中项并将其下发给检测器。
+        self._apply_preferences_to_ui()
 
         # 把界面的分割开关状态同步给检测器
         try:
@@ -282,9 +286,7 @@ class ShipHeightMainWindow(
             if combo is not None:
                 idx = combo.findData(int(prefs.detect_hz))
                 if idx >= 0:
-                    combo.blockSignals(True)
                     combo.setCurrentIndex(idx)
-                    combo.blockSignals(False)
         except Exception as exc:
             print(f"[偏好] 恢复检测频率失败: {exc}")
 
@@ -293,13 +295,14 @@ class ShipHeightMainWindow(
             combo = getattr(self, 'model_combo', None)
             if combo is not None:
                 idx = combo.findData(prefs.last_model) if prefs.last_model else -1
+                if idx < 0 and prefs.last_model and os.path.isfile(prefs.last_model):
+                    combo.addItem(os.path.basename(prefs.last_model), prefs.last_model)
+                    idx = combo.count() - 1
                 if idx < 0 and combo.count() > 0:
                     # 上次选的模型没了 → 落到列表里的第一个
                     idx = 0
                 if idx >= 0:
-                    combo.blockSignals(True)
                     combo.setCurrentIndex(idx)
-                    combo.blockSignals(False)
         except Exception:
             pass
         try:
@@ -307,11 +310,11 @@ class ShipHeightMainWindow(
             if combo is not None and prefs.last_segmentation_model:
                 idx = combo.findData(prefs.last_segmentation_model)
                 if idx >= 0:
-                    combo.blockSignals(True)
                     combo.setCurrentIndex(idx)
-                    combo.blockSignals(False)
-        except Exception:
-            pass
+                    if self.enable_features.get('segmentation_model') != combo.currentData():
+                        self._on_segmentation_model_changed(idx)
+        except Exception as exc:
+            print(f"[偏好] 恢复分割模型失败: {exc}")
 
         # 窗口几何（要等窗口显示后才有有效尺寸，这里只记下来）
         try:

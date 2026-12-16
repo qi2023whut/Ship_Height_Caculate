@@ -41,10 +41,40 @@ class HardwareOpsMixin:
         self.hardware_manager.enable_hardware(HardwareType.PTZ_CONTROLLER, self.hardware_ptz_checkbox.isChecked() and self.use_hardware)
         self.hardware_manager.enable_hardware(HardwareType.CAMERA, self.hardware_camera_checkbox.isChecked() and self.use_hardware)
 
-        # 勾掉激光测距仪时，检测器不应再等硬件给距离
-        self._apply_laser_distance_source(
-            self.hardware_laser_checkbox.isChecked(),
-            self.hardware_laser_interface_combo.currentText())
+        self._sync_hardware_controls()
+
+    def _sync_hardware_controls(self):
+        manager = self.hardware_manager
+        laser = manager.laser_interface
+        enabled = (self.use_hardware and manager.use_hardware_laser
+                   and laser.is_connected() and laser.interface_type != 'simulated')
+        self._apply_laser_distance_source(enabled, '网络' if laser.interface_type == 'network' else '串口')
+        camera = manager.camera_interface
+        self.hardware_capture_btn.setEnabled(
+            self.use_hardware and manager.use_hardware_camera
+            and camera.is_connected() and camera.interface_type in ('usb', 'gige'))
+
+    def _capture_camera_image(self):
+        """把采集原图交给拖放入口，沿用 OCR、手动修正和测量流程。"""
+        from Core.utils.image_io import imwrite_unicode
+        from Core.utils.app_paths import get_data_dir
+        if self.video_thread and self.video_thread.isRunning():
+            self.status_label.setText("请先停止视频再采集相机图片")
+            return
+        try:
+            frame = self.hardware_manager.camera_interface.capture_frame()
+            now = datetime.now()
+            params = self.hardware_manager.read_measurement_params(include_distance=True)
+            params['timestamp'] = now.strftime('%Y-%m-%d %H:%M:%S')
+            folder = os.path.join(get_data_dir(), 'captures')
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, now.strftime('camera_%Y%m%d_%H%M%S_%f.png'))
+            if not imwrite_unicode(path, frame):
+                raise OSError('采集原图保存失败')
+            self._on_file_dropped(path)
+            self._capture_params = params
+        except Exception as exc:
+            self.status_label.setText(f"相机采集失败：{exc}")
 
     def _connect_hardware(self):
         """连接硬件设备（使用配置参数）"""
@@ -52,6 +82,19 @@ class HardwareOpsMixin:
         laser_enabled = self.hardware_laser_checkbox.isChecked()
         ptz_enabled = self.hardware_ptz_checkbox.isChecked()
         camera_enabled = self.hardware_camera_checkbox.isChecked()
+
+        if not (laser_enabled or ptz_enabled or camera_enabled):
+            self.status_label.setText("请先勾选需要连接的设备")
+            return
+        for enabled, combo, edit in (
+            (laser_enabled, self.hardware_laser_interface_combo, self.hardware_laser_netport_edit),
+            (ptz_enabled, self.hardware_ptz_interface_combo, self.hardware_ptz_netport_edit),
+        ):
+            if enabled and combo.currentText() == '网络' and edit.text():
+                value = edit.text().strip()
+                if not value.isascii() or not value.isdecimal() or len(value) > 5 or not 1 <= int(value) <= 65535:
+                    self.status_label.setText("网络端口必须为 1 至 65535 的整数")
+                    return
 
         self.hardware_manager.enable_hardware(HardwareType.LASER_RANGEFINDER, laser_enabled)
         self.hardware_manager.enable_hardware(HardwareType.PTZ_CONTROLLER, ptz_enabled)
@@ -141,22 +184,19 @@ class HardwareOpsMixin:
                 failures.append(f"相机({camera_interface}): "
                                 f"{self.hardware_manager.camera_interface.status.error_message}")
 
-        print(f"[UI] 硬件已连接: 激光={laser_interface}({laser_enabled}), 云台={ptz_interface}({ptz_enabled}), 相机={camera_interface}({camera_enabled})")
-
-        # 把硬件激光测距接进检测器的距离来源链：
-        # 距离优先级是 AIS → 手动 → OCR → **硬件测距**，
-        # 前面都没有的时候才轮到硬件。不在这里告诉检测器，
-        # 串口激光测距仪连上了也永远不会被用到。
-        # 模拟模式给的是**固定占位值**，用 'hardware' 标记，
-        # 检测器打印时才会写明"模拟"而不是冒充实测。
-        self._apply_laser_distance_source(laser_enabled, laser_interface)
+        self._sync_hardware_controls()
 
         if failures:
             self.status_label.setText("⚠ 硬件连接失败：" + "；".join(failures))
-        elif laser_interface == "模拟" and laser_enabled:
-            self.status_label.setText(
-                "⚠ 激光测距仪处于【模拟】模式：距离是固定占位值 1000 m，"
-                "不是实测结果，不能用于正式测量")
+        elif any(on and kind == '模拟' for on, kind in (
+                (laser_enabled, laser_interface), (ptz_enabled, ptz_interface),
+                (camera_enabled, camera_interface))):
+            values = self.hardware_manager.get_all_params() if all(
+                not on or kind == '模拟' for on, kind in (
+                    (laser_enabled, laser_interface), (ptz_enabled, ptz_interface),
+                    (camera_enabled, camera_interface))) else {}
+            summary = ' '.join(f'{k}={v}' for k, v in values.items() if np.isscalar(v))
+            self.status_label.setText(f"⚠ 模拟设备仅供联调，读数不参与测量。{summary}")
         else:
             self.status_label.setText("✅ 硬件连接成功")
 
@@ -186,11 +226,14 @@ class HardwareOpsMixin:
         """断开硬件设备"""
         self.hardware_manager.disconnect_all()
         # 断开后硬件不再提供距离，检测器要回到 OCR 档
-        self._apply_laser_distance_source(False)
+        self._sync_hardware_controls()
         print("[UI] 硬件已断开")
 
     def _on_laser_interface_changed(self, interface_type):
         """激光接口类型变化"""
+        if self.sender() is self.hardware_laser_interface_combo and self.hardware_manager.laser_interface.is_connected():
+            self.hardware_manager.disconnect_hardware(HardwareType.LASER_RANGEFINDER)
+            self._sync_hardware_controls()
         if interface_type == "串口":
             self.hardware_laser_port_edit.show()
             self.hardware_laser_baudrate_combo.show()
@@ -209,6 +252,9 @@ class HardwareOpsMixin:
 
     def _on_ptz_interface_changed(self, interface_type):
         """云台接口类型变化"""
+        if self.sender() is self.hardware_ptz_interface_combo and self.hardware_manager.ptz_interface.is_connected():
+            self.hardware_manager.disconnect_hardware(HardwareType.PTZ_CONTROLLER)
+            self._sync_hardware_controls()
         if interface_type == "串口":
             self.hardware_ptz_port_edit.show()
             self.hardware_ptz_baudrate_combo.show()
@@ -227,6 +273,9 @@ class HardwareOpsMixin:
 
     def _on_camera_interface_changed(self, interface_type):
         """相机接口类型变化"""
+        if self.sender() is self.hardware_camera_interface_combo and self.hardware_manager.camera_interface.is_connected():
+            self.hardware_manager.disconnect_hardware(HardwareType.CAMERA)
+            self._sync_hardware_controls()
         if interface_type == "GigE":
             self.hardware_camera_ip_edit.show()
             self.hardware_camera_id_combo.hide()

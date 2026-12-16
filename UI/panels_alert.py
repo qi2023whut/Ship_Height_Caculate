@@ -21,7 +21,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog,
@@ -133,12 +133,15 @@ class AlertPanel(QWidget):
     :param db_manager: 数据库管理器（可为空，此时只做界面与本地记录）
     """
 
+    alert_received = pyqtSignal(dict)
+
     def __init__(self, db_manager=None, parent=None):
         super().__init__(parent)
         self.db_manager = db_manager
         self.config: BridgeAlertConfig = BridgeAlertConfig.load()
         #: **尚未入库**的事件缓冲 —— 入库成功即从缓冲删除，
         #: 数据库是唯一事实来源（否则删掉的记录会从缓冲里"复活"）
+        self.alert_received.connect(self._display_over_height)
         self._events: List[Dict[str, Any]] = []
         self._rows: List[Dict[str, Any]] = []   # 最近一次查询结果（导出用）
         self._session_id: str = ''              # 当前检测会话号（「本次会话」筛选用）
@@ -594,25 +597,19 @@ class AlertPanel(QWidget):
             record = dict(event)
         except Exception:
             return
-        # 缓冲里只留"还没入库"的；入库成功后立刻移除
+        # 视频回调来自工作线程。先用该线程的 SQLite 连接持久化，
+        # 再由 Qt 自动排队回主线程更新控件和失败缓冲。
         record['_persisted_id'] = 0
-        self._events.append(record)
-
-        # 落库（只存时刻信息，不存图片）
         if self.db_manager is not None:
             try:
-                new_id = int(self.db_manager.insert_over_height_event(record) or 0)
+                record['_persisted_id'] = int(self.db_manager.insert_over_height_event(record) or 0)
             except Exception as exc:
                 print(f"[预警] 事件入库失败: {exc}")
-                new_id = 0
-            if new_id > 0:
-                record['_persisted_id'] = new_id
-                # 按对象身份移除（不用 ==，否则内容相同的两条会被误删）
-                for i, item in enumerate(self._events):
-                    if item is record:
-                        del self._events[i]
-                        break
+        self.alert_received.emit(record)
 
+    def _display_over_height(self, event):
+        if not event.get('_persisted_id'):
+            self._events.append(event)
         level = str(event.get('alert_level', '') or '') or self.config.first_level()
         height = float(event.get('height_m', 0.0) or 0.0)
         thr = float(event.get('threshold_m', 0.0) or 0.0)
@@ -622,6 +619,8 @@ class AlertPanel(QWidget):
         self.banner.setText(
             f'⚠ 【{level}】船舶 {who} 实测 {height:.2f} m，'
             f'触发 {level_thr:.2f} m（桥梁净空 {thr:.2f} m）')
+        if not event.get('_persisted_id'):
+            self.banner.setText("未入库 · " + self.banner.text())
         self.banner.setProperty('role', 'danger')
         self._repolish(self.banner)
         self.refresh()

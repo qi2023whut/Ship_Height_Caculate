@@ -11,16 +11,19 @@
 使得高度可以做时序统计（平均高度、平均置信度、平均距离），
 也便于事后回溯"这条船在视频里的完整轨迹"。
 """
+import csv
 import math
+import tempfile
 import os
 import sqlite3
 import threading
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ..utils.app_paths import (
-    DEFAULT_DB_FILENAME, get_data_dir, get_database_path,
+    get_data_dir, get_database_path, resolve_database_path,
 )
 from ..utils.timeparse import parse_timestamp_ms
 
@@ -82,16 +85,20 @@ class DatabaseManager:
         if not db_path:
             return False
         try:
-            target = os.path.abspath(db_path)
-            # 目录 → 用约定文件名；文件 → 直接用
-            if os.path.isdir(target) or not os.path.splitext(target)[1]:
-                target = os.path.join(target, DEFAULT_DB_FILENAME)
-            directory = os.path.dirname(target)
-            if directory:
-                os.makedirs(directory, exist_ok=True)
-            self.db_path = target
+            target = resolve_database_path(db_path)
+            if target == self.db_path:
+                return True
+            # 用独立连接验证新库，失败时不能让正在写入的线程看到无效路径。
+            candidate = DatabaseManager(target)
+            try:
+                candidate.upgrade_database()
+                with candidate._get_connection() as conn:
+                    conn.execute('SELECT id, timestamp, corrected_height FROM measurements LIMIT 0')
+                    conn.execute('BEGIN IMMEDIATE')
+            finally:
+                candidate._close_connection()
             self._close_connection()
-            self._init_db()
+            self.db_path = target
             return True
         except Exception as exc:
             print(f"[数据库] 切换数据库文件失败: {exc}")
@@ -111,6 +118,8 @@ class DatabaseManager:
             os.makedirs(directory, exist_ok=True)
 
     def _get_connection(self):
+        # Each caller retains its own connection; backup_to uses a separate
+        # read-only connection so it cannot reuse an active write transaction.
         """
         获取数据库连接（**按线程复用同一条长连接**）
 
@@ -156,6 +165,53 @@ class DatabaseManager:
         self._local.conn = conn
         self._local.path = self.db_path
         return conn
+
+    def backup_to(self, path: str,
+                  cancelled: Optional[Callable[[], bool]] = None) -> str:
+        """Atomically snapshot SQLite, including committed WAL data."""
+        source = os.path.realpath(self.db_path)
+        if not path or not str(path).strip():
+            raise ValueError('请选择备份文件')
+        target = os.path.realpath(os.path.abspath(os.fspath(path)))
+        protected = [source + suffix for suffix in ('', '-wal', '-shm', '-journal')]
+        if any(os.path.normcase(target) == os.path.normcase(item) or
+               (os.path.exists(target) and os.path.exists(item) and
+                os.path.samefile(target, item)) for item in protected):
+            raise ValueError('备份不能覆盖正在使用的数据库或其日志文件')
+        if any(os.path.exists(target + suffix) for suffix in ('-wal', '-shm', '-journal')):
+            raise ValueError('目标数据库存在活动日志，请选择新的备份文件')
+
+        def check_cancelled(*_):
+            if cancelled is not None and cancelled():
+                raise InterruptedError('数据库备份已取消')
+
+        check_cancelled()
+        folder = os.path.dirname(target)
+        os.makedirs(folder, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix='.ship-backup-', suffix='.db', dir=folder)
+        os.close(fd)
+        reader = writer = None
+        try:
+            reader = sqlite3.connect(Path(source).as_uri() + '?mode=ro', uri=True)
+            writer = sqlite3.connect(temporary)
+            reader.backup(writer, pages=256, progress=check_cancelled, sleep=0.01)
+            check_cancelled()
+            if writer.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+                raise sqlite3.DatabaseError('备份文件完整性检查失败')
+            writer.close()
+            writer = None
+            reader.close()
+            reader = None
+            check_cancelled()
+            os.replace(temporary, target)
+            return target
+        finally:
+            if writer is not None:
+                writer.close()
+            if reader is not None:
+                reader.close()
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
     def _close_connection(self) -> None:
         """关闭本线程持有的连接（切库 / 退出时用）"""
@@ -788,6 +844,7 @@ class DatabaseManager:
         except Exception as e:
             print(f"数据库升级出错: {e}")
             conn.rollback()
+            raise
         finally:
             self._close_connection()
 
@@ -899,6 +956,13 @@ class DatabaseManager:
         :param limit: 返回记录数量限制
         :return: 记录列表
         """
+        return list(self.iter_measurements(start_time, end_time, min_height, max_height,
+                                           source_type, mmsi, track_uid, limit))
+
+    def iter_measurements(self, start_time=None, end_time=None, min_height=None,
+                          max_height=None, source_type=None, mmsi=None,
+                          track_uid=None, limit=-1) -> Iterator[Dict]:
+        """逐条读取查询结果，导出默认遍历完整快照。"""
         query = "SELECT * FROM measurements WHERE 1=1"
         params = []
 
@@ -933,19 +997,46 @@ class DatabaseManager:
             query += " AND track_uid LIKE ?"
             params.append(f"{str(track_uid).strip()}%")
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
+        query += " ORDER BY timestamp DESC, id DESC LIMIT ?"
         params.append(limit)
+        cursor = self._get_connection().execute(query, params)
+        try:
+            for row in cursor:
+                yield dict(row)
+        finally:
+            cursor.close()
 
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(query, params)
-            rows = cursor.fetchall()
-
-            # 将行转换为字典列表
-            results = []
-            for row in rows:
-                results.append(dict(row))
-            return results
+    def export_measurements_csv(self, path: str, **filters) -> int:
+        """流式导出，成功后替换目标文件，空查询及写入失败时保留原文件。"""
+        columns = (
+            ('id', 'ID'), ('source_type', '来源'), ('timestamp', '时间'),
+            ('mmsi', 'MMSI'), ('track_uid', '航迹'), ('raw_height', '原始高度(m)'),
+            ('corrected_height', '改正高度(m)'), ('correction_amount', '改正量(m)'),
+            ('confidence', '置信度'), ('laser_distance', '距离(m)'),
+            ('focal_length_mm', '焦距(mm)'), ('pan_deg', '水平角(度)'),
+            ('tilt_deg', '俯仰角(度)'), ('image_path', '图片路径'),
+            ('video_path', '视频路径'), ('fov_deg', '视场角(度)'), ('notes', '备注'),
+        )
+        if os.path.exists(path) and os.path.samefile(path, self.db_path):
+            raise ValueError("导出路径不能覆盖当前数据库")
+        count, temp = 0, None
+        try:
+            with tempfile.NamedTemporaryFile(
+                    mode='w', encoding='utf-8-sig', newline='', delete=False,
+                    dir=os.path.dirname(os.path.abspath(path))) as fh:
+                temp = fh.name
+                writer = csv.writer(fh)
+                writer.writerow([title for _, title in columns])
+                for row in self.iter_measurements(**filters):
+                    writer.writerow([row.get(key) for key, _ in columns])
+                    count += 1
+            if count:
+                os.replace(temp, path)
+                temp = None
+            return count
+        finally:
+            if temp and os.path.exists(temp):
+                os.unlink(temp)
 
     def list_measurement_tracks(self, limit: int = 200) -> List[Dict[str, Any]]:
         """
@@ -1558,12 +1649,12 @@ class DatabaseManager:
                 COUNT(reference_height)                    AS with_reference_count,
                 AVG(ABS(abs_error))                        AS mean_abs_error,
                 AVG(abs_error)                             AS bias,
-                AVG(rel_error)                             AS mean_rel_error,
+                AVG(ABS(rel_error))                        AS mean_rel_error,
                 AVG(abs_error * abs_error)                 AS _mean_sq_abs_error,
                 MAX(ABS(abs_error))                        AS max_abs_error,
                 MAX(ABS(rel_error))                        AS max_rel_error,
                 AVG(ABS(raw_abs_error))                    AS mean_raw_abs_error,
-                AVG(raw_rel_error)                         AS mean_raw_rel_error,
+                AVG(ABS(raw_rel_error))                    AS mean_raw_rel_error,
                 MAX(ABS(raw_abs_error))                    AS max_raw_abs_error,
                 AVG(ABS(jitter))                           AS mean_jitter,
                 AVG(ABS(raw_jitter))                       AS mean_raw_jitter,

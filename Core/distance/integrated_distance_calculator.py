@@ -97,15 +97,19 @@ class AISDataReader:
                     longitude = float(lon_str)
                     latitude = float(lat_str)
                     
-                    # 针对部分异常大写坐标做了容错处理（比如 NMEA 的度分格式 3014.234）
-                    if latitude > 90 or longitude > 180:
-                        lat_deg = int(latitude / 100)
-                        lat_min = latitude - (lat_deg * 100)
-                        latitude = lat_deg + lat_min / 60.0
-                        lon_deg = int(longitude / 100)
-                        lon_min = longitude - (lon_deg * 100)
-                        longitude = lon_deg + lon_min / 60.0
-                    
+                    if not math.isfinite(longitude) or not math.isfinite(latitude):
+                        continue
+                    # 只有两列都像度分格式才作转换，避免将单个越界值当作正常坐标。
+                    if abs(latitude) > 90 and abs(longitude) > 180:
+                        lat_deg, lat_min = divmod(abs(latitude), 100)
+                        lon_deg, lon_min = divmod(abs(longitude), 100)
+                        if lat_min >= 60 or lon_min >= 60:
+                            continue
+                        latitude = math.copysign(lat_deg + lat_min / 60, latitude)
+                        longitude = math.copysign(lon_deg + lon_min / 60, longitude)
+                    if abs(latitude) > 90 or abs(longitude) > 180:
+                        continue
+
                     # 时间列：优先 receiveTime（毫秒），兼容 timestamp/time/utc 等写法
                     receive_time_ms = _parse_ais_time_ms(row)
                     if receive_time_ms is None:
@@ -120,7 +124,7 @@ class AISDataReader:
                         "datetime_str": dt_obj.strftime("%Y-%m-%d %H:%M:%S"),
                         "timestamp_ms": receive_time_ms
                     })
-                except ValueError:
+                except (ValueError, AttributeError, OverflowError, OSError):
                     continue
                     
         # 按照时间进行正序排序，并加入跳动点（异常坐标）过滤机制
@@ -152,6 +156,8 @@ class AISDataReader:
                     
             self.mmsi_index[mmsi] = clean_traj
             
+        if not self.mmsi_index:
+            raise ValueError('未找到有效 AIS 记录，请检查 mmsi、经纬度和时间列')
         self.is_loaded = True
 
     def get_ship_trajectory(self, mmsi):

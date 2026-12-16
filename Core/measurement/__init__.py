@@ -9,45 +9,65 @@
     metrics.py   测量精度指标引擎（准确度 / 精密度）
     detector.py  A~F 主流程编排
 """
-from .detector import (
-    DEFAULT_LASER_DISTANCE,
-    LASER_DISTANCE_SOURCE,
-    LASER_ERROR_MODEL,
-    ShipDetector,
-    detect_ships_simple,
-)
-from .drawing import (
-    SEG_OVERLAY_COLOR,
-    TRACK_PALETTE,
-    default_draw_options,
-    draw_arrow,
-    draw_dotted_line,
-    draw_dotted_rect,
-    draw_results,
-    draw_rounded_rectangle,
-    draw_segmentation_overlay,
-    draw_track_trails,
-)
-from .geometry import (
-    HeightMeasurement,
-    PinholeHeightModel,
-    ccs_to_ics,
-    ics_to_pcs,
-    pcs_to_ics,
-    wcs_to_ccs,
-)
-from .metrics import (
-    JITTER_PASS,
-    REL_ERROR_PASS,
-    AccuracySummary,
-    MetricSample,
-    MetricsCollector,
-    build_sample,
-    group_by_track,
-    rel_error_pass_rate,
-    summarize,
-)
-from .types import ShipDetectionResult
+# Public compatibility exports are loaded only when requested.
+_EXPORT_MODULES = {
+    '.detector': (
+        'DEFAULT_LASER_DISTANCE',
+        'LASER_DISTANCE_SOURCE',
+        'LASER_ERROR_MODEL',
+        'ShipDetector',
+        'detect_ships_simple',
+    ),
+    '.drawing': (
+        'SEG_OVERLAY_COLOR',
+        'TRACK_PALETTE',
+        'default_draw_options',
+        'draw_arrow',
+        'draw_dotted_line',
+        'draw_dotted_rect',
+        'draw_results',
+        'draw_rounded_rectangle',
+        'draw_segmentation_overlay',
+        'draw_track_trails',
+    ),
+    '.geometry': (
+        'HeightMeasurement',
+        'PinholeHeightModel',
+        'ccs_to_ics',
+        'ics_to_pcs',
+        'pcs_to_ics',
+        'wcs_to_ccs',
+    ),
+    '.metrics': (
+        'JITTER_PASS',
+        'REL_ERROR_PASS',
+        'AccuracySummary',
+        'MetricSample',
+        'MetricsCollector',
+        'build_sample',
+        'group_by_track',
+        'rel_error_pass_rate',
+        'summarize',
+    ),
+    '.types': (
+        'ShipDetectionResult',
+    ),
+}
+_EXPORTS = {name: module for module, names in _EXPORT_MODULES.items() for name in names}
+
+
+def __getattr__(name):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+    value = getattr(import_module(module, __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_EXPORTS))
 
 __all__ = [
     # 检测器

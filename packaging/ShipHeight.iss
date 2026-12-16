@@ -1,25 +1,29 @@
 #define MyAppName "ShipHeight"
+#ifndef MyAppVersion
 #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "ShipHeight Team"
 #define MyAppExeName "ShipHeight.exe"
-#define MySourceDir "dist\\ShipHeight"
+#ifndef MySourceDir
+#define MySourceDir "..\dist\ShipHeight"
+#endif
 
 [Setup]
 AppId={{9F5F9F15-3A8E-41FC-B3A1-7F1E2D8D8219}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\{#MyAppName}
+DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
-OutputDir=dist_installer
+OutputDir=..\dist_installer
 OutputBaseFilename=ShipHeight_Setup_{#MyAppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-PrivilegesRequired=admin
-SetupIconFile=assets\icon.ico
+PrivilegesRequired=lowest
+SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 DisableDirPage=no
 

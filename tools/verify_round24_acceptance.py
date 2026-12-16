@@ -242,7 +242,9 @@ def _req1_thread():
             pass
 
         def detect_ships(self, frame, distance_m, manual_params=None,
-                         distance_source=None):
+                         distance_source=None, draw=True):
+            if draw:
+                raise AssertionError("视频线程不应重复绘图")
             return frame, [], {}
 
     cap = _FakeCap()

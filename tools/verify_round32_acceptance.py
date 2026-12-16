@@ -448,7 +448,7 @@ def _req3_measure(series):
 #   · 端到端检测结果（1 Hz：框、水线、融合、高度）
 #   · 相邻帧 / 30 帧间隔的光流落点
 # ===========================================================================
-def _measure(det_count, flow_count):
+def _measure(det_count, flow_count, video=VIDEO):
     import cv2
     from Core.measurement.detector import ShipDetector
     from Core.distance.integrated_distance_calculator import AISDataReader
@@ -462,12 +462,12 @@ def _measure(det_count, flow_count):
                             use_error_correction=True,
                             use_optical_flow=True,
                             use_segmentation=True)
-    detector.set_source_context('video', VIDEO)
+    detector.set_source_context('video', video)
 
     # 光流判据单独跑一遍（只测判据本身，不牵扯检测框以外的链路）
     wl = ShipWaterlineDetector(find_model_file('best.pt'))
 
-    cap = cv2.VideoCapture(VIDEO)
+    cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     print(f'[测量] 视频 {fps:.1f} fps / {total} 帧', flush=True)
@@ -567,10 +567,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--det-count', type=int, default=40)
     ap.add_argument('--flow-count', type=int, default=40)
+    ap.add_argument('--video', default=VIDEO, help='同一 MMSI、同一 AIS 文件覆盖的其他测试片段')
     args = ap.parse_args()
+    if not os.path.isfile(args.video):
+        ap.error(f'找不到视频 {args.video}')
 
     print('第三十二轮验收：Farneback 判据重写 / 融合防偏高 / 预热防开头偏高')
-    print(f'参考视频：{VIDEO}')
+    print(f'参考视频：{args.video}')
     print(f'参考 AIS ：{CSV}（MMSI {MMSI}）')
 
     t0 = time.time()
@@ -580,7 +583,7 @@ def main():
     _req3_code()
     _req3_warmup_functional()
 
-    series, samples = _measure(args.det_count, args.flow_count)
+    series, samples = _measure(args.det_count, args.flow_count, args.video)
 
     _req1_measure(samples)
     _req1_start(samples)

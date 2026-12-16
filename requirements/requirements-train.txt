@@ -3,9 +3,9 @@
 #
 #   pip install -r requirements/requirements-train.txt
 #
-# 注意：ultralytics **不需要安装**，源码就在仓库里（ultralytics-8.3.163/），
-#       training/ 下的脚本会直接把该目录加进 sys.path。
-#
+# 仓库不包含 ultralytics 源码，默认安装和推理一致的版本。
+ultralytics==8.3.163
+
 # GPU 版 PyTorch 请按自己的 CUDA 版本替换第一行，例如：
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 

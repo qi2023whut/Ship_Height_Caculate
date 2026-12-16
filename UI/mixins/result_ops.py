@@ -182,6 +182,8 @@ class ResultOpsMixin:
         missing_now = self.missing_solve_params(effective) if hasattr(self, 'missing_solve_params') else []
         if missing_now:
             status_text, status_role = "需手动输入", "danger"
+        elif merged_params.get('sensor_width_assumed'):
+            status_text, status_role = "传感器宽度为估值", "warning"
         elif has_manual:
             status_text, status_role = "手动模式", "accent"
         elif valid and from_fallback:
@@ -786,6 +788,7 @@ class ResultOpsMixin:
 
     def _add_measurement_record(self, ships_info, params):
         """添加测量记录到历史"""
+        self._measurement_write_error = ''
         timestamp = QDateTime.currentDateTime().toString("hh:mm:ss")
         self.history_panel.add_measurement(timestamp, ships_info, params)
 
@@ -834,7 +837,7 @@ class ResultOpsMixin:
 
             # 只有获取到了有效文件路径才进行数据库操作
             if current_file:
-                for ship in ships_info:
+                for ship in valid_ships:
                     try:
                         # 3. 根据模式决定填入哪个字段
                         img_path = current_file if not is_video_mode else None
@@ -869,7 +872,7 @@ class ResultOpsMixin:
                         #    也能在「数据库查询」里选中一条航迹去做统计
                         track_uid = ''
                         try:
-                            tid = int(getattr(ship, 'track_id', -1) or -1)
+                            tid = int(getattr(ship, 'track_id', -1))
                             store = getattr(self.detector, 'track_store', None)
                             if store is not None and tid >= 0:
                                 track_uid = store.track_uid(tid)
@@ -890,10 +893,13 @@ class ResultOpsMixin:
                             source_type=source_type,
                             mmsi=current_mmsi,
                             track_uid=track_uid,
-                            custom_timestamp=osd_time
+                            notes='距离来源=' + str(params.get('distance_source') or 'unknown'),
+                            custom_timestamp=params.get('timestamp') or osd_time
                         )
                     except Exception as e:
-                        print(f"数据库写入失败: {e}")
+                        self._measurement_write_error = f"⚠ 测量记录写入失败：{e}"
+                        self.status_label.setText(self._measurement_write_error)
+                        print(self._measurement_write_error)
 
     def _pref_flag(self, name: str, default: bool = True) -> bool:
         """读一个布尔偏好；取不到就用默认值"""
@@ -963,7 +969,7 @@ class ResultOpsMixin:
                 try:
                     track_uid = ''
                     try:
-                        tid = int(getattr(ship, 'track_id', -1) or -1)
+                        tid = int(getattr(ship, 'track_id', -1))
                         store = getattr(self.detector, 'track_store', None)
                         if store is not None and tid >= 0:
                             # track_uid 由"会话号:航迹号"拼成，全局唯一
@@ -1053,17 +1059,15 @@ class ResultOpsMixin:
         )
         if file_path:
             model_name = os.path.basename(file_path)
-            existing_items = [self.model_combo.itemText(i) for i in range(self.model_combo.count())]
-            if model_name not in existing_items:
+            index = self.model_combo.findData(file_path)
+            if index < 0:
                 self.model_combo.addItem(model_name, file_path)
-                self.model_combo.setItemData(self.model_combo.count() - 1,
-                                             file_path, Qt.ToolTipRole)
-                self.model_combo.setCurrentIndex(self.model_combo.count() - 1)
-            else:
-                index = existing_items.index(model_name)
-                self.model_combo.setCurrentIndex(index)
-            self.status_label.setText(f"已导入模型: {model_name}")
-            set_role(self.status_label, "accent")
+                index = self.model_combo.count() - 1
+                self.model_combo.setItemData(index, file_path, Qt.ToolTipRole)
+            self.model_combo.setCurrentIndex(index)
+            if self.current_model_path == file_path:
+                self.status_label.setText(f"已导入模型: {model_name}")
+                set_role(self.status_label, "accent")
 
     def _on_model_changed(self, index):
         """模型切换处理"""
@@ -1071,8 +1075,16 @@ class ResultOpsMixin:
         if not model_data:
             # 下拉里一个权重都没有：保持现状，由检测器用兜底权重
             return
+        try:
+            self.detector.load_model(model_data)
+        except Exception as exc:
+            self.model_combo.blockSignals(True)
+            self.model_combo.setCurrentIndex(self.model_combo.findData(self.current_model_path))
+            self.model_combo.blockSignals(False)
+            self.status_label.setText(f"切换模型失败，保留原模型：{exc}")
+            set_role(self.status_label, "danger")
+            return
         self.current_model_path = model_data
-        self.detector.load_model(model_data)
         model_name = self.model_combo.currentText()
         self.status_label.setText(f"已加载: {model_name}")
         set_role(self.status_label, "accent")
@@ -1120,6 +1132,10 @@ class ResultOpsMixin:
         if hz is not None and hz > 0:
             self.detect_hz = hz
 
+        panel = getattr(self, 'settings_panel', None)
+        if panel is not None:
+            panel.freq_combo.setCurrentIndex(panel.freq_combo.findData(self.detect_hz))
+
         print(f"[频率切换] 从 {old_hz}Hz 切换到 {self.detect_hz}Hz")
 
         # 检测器也要知道新频率：程序化调用 detect_ships() 时，
@@ -1144,7 +1160,12 @@ class ResultOpsMixin:
 
     def closeEvent(self, event):
         """关闭窗口时停止视频线程，并把偏好存盘"""
+        settings = getattr(self, 'settings_panel', None)
+        if settings is not None:
+            settings.stop_background_tasks()
         self.stop_video()
+        self._stop_extract_thread()
+        self._disconnect_hardware()
         try:
             self._save_preferences()
         except Exception as exc:

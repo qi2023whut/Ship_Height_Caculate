@@ -27,7 +27,6 @@ from Core.utils.cv_runtime import configure_cv_runtime
 _cv_threads = configure_cv_runtime()
 print(f"OpenCV 并行线程数: {_cv_threads}")
 
-from Core.measurement.detector import ShipDetector  # noqa: E402
 from UI.main_window import create_main_window  # noqa: E402
 from Core.database import DatabaseManager  # noqa: E402
 from Core.utils.app_paths import (apply_path_overrides, find_model_file,  # noqa: E402
@@ -35,7 +34,7 @@ from Core.utils.app_paths import (apply_path_overrides, find_model_file,  # noqa
 from UI.prefs import AppPreferences
 from UI.progress_window import ProgressWindow
 from UI.style import enable_high_dpi_scaling
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QMessageBox
 
 # 高 DPI 支持必须在 QApplication 创建**之前**开启，否则不生效。
 # 见 UI/style.py::enable_high_dpi_scaling 的说明。
@@ -104,7 +103,28 @@ def main():
     """主函数"""
     print("智测千帆——基于视觉感知的船舶水上高度测量软件 V1.0 启动...")
 
+    smoke = '--smoke-test' in sys.argv
+    if '--chart-smoke-test' in sys.argv:
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     app = QApplication(sys.argv)
+
+    if '--chart-smoke-test' in sys.argv:
+        try:
+            from UI.chart_diagnostics import check_charts
+            check_charts(app)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            raise SystemExit(1)
+        print('CHART SMOKE PASS', flush=True)
+        return
+
+    def startup_error(message):
+        progress_win.close()
+        if not smoke:
+            QMessageBox.critical(None, '启动失败', message)
+        print(message, file=sys.stderr)
+        raise SystemExit(1)
 
     # 1. 显示进度窗口
     progress_win = ProgressWindow()
@@ -114,8 +134,7 @@ def main():
     # 获取模型路径
     model_path = get_model_path()
     if model_path is None:
-        progress_win.update_status(0, "错误：未找到模型文件！")
-        return
+        startup_error("未找到模型文件，请检查 models 目录")
 
     # 2. 初始化数据库
     #
@@ -140,11 +159,13 @@ def main():
         db_manager.upgrade_database()
         progress_win.update_status(20, "数据库初始化完成")
     except Exception as e:
-        print(f"数据库初始化失败: {e}")
+        startup_error(f"数据库初始化失败: {e}")
 
     # 3. 初始化检测器 (这里会通过回调更新进度)
     print(f"正在加载模型: {model_path}")
     try:
+        # Show the progress window before importing the model framework.
+        from Core.measurement.detector import ShipDetector
         # 航迹持久化：把跟踪结果写进数据库的 tracks / track_observations 表
         try:
             # 注意：DatabaseManager 已在文件顶部导入，这里不要再导入一次，
@@ -182,13 +203,40 @@ def main():
         progress_win.close()
         
         print("\n系统已就绪，请在界面中打开图片或视频开始检测")
+        if smoke:
+            # 安装后自检，给定带 OSD 的样图，直接验证实际推理依赖。
+            from Core.utils.image_io import imread_unicode
+            image = imread_unicode(sys.argv[sys.argv.index('--smoke-test') + 1])
+            if image is None:
+                raise ValueError("自检需要有效的样例图片路径")
+            app.processEvents()
+            result = detector._param_recognizer.recognize_from_image(image)
+            boxes = detector._run_detection(image, image, {})
+            if not (result.success and result.params.get('timestamp') and boxes):
+                raise RuntimeError("样例图片 OCR 或船舶检测未通过")
+            if window.db_manager is not db_manager or window.tab_widget.count() != 8:
+                raise RuntimeError("主窗口或数据库初始化不完整")
+            from UI.chart_diagnostics import check_charts
+            check_charts(app)
+            segmenter = detector._ensure_segmenter()
+            if segmenter is None or not segmenter.is_available:
+                raise RuntimeError("分割模型无法加载")
+            segmentation = segmenter.segment(image, boxes[0]['bbox'])
+            if segmenter.last_error:
+                raise RuntimeError(f"分割推理失败: {segmenter.last_error}")
+            print(f"分割权重={segmenter.mask_model_path} 实际方法={segmentation.method}")
+            if segmentation.method in ('bbox_fallback', 'grabcut_edge', 'fallback'):
+                raise RuntimeError("自检样图未获得有效的模型分割结果")
+            print(f"SMOKE PASS ships={len(boxes)} timestamp={result.params['timestamp']}")
+            window.close()
+            return
         sys.exit(app.exec_())
 
     except Exception as e:
         print(f"错误：检测器初始化失败 - {e}")
         import traceback
         traceback.print_exc()
-        progress_win.update_status(100, f"初始化失败: {e}")
+        startup_error(f"初始化失败: {e}")
 
 
 if __name__ == "__main__":

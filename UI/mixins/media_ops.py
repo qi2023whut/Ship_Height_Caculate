@@ -32,6 +32,13 @@ class MediaOpsMixin:
     def open_image(self):
         """打开图片并检测"""
         try:
+            file_path, _ = QFileDialog.getOpenFileName(
+                self, "选择图片", self._last_open_dir(),
+                "Image Files (*.bmp *.jpg *.png *.jpeg)"
+            )
+            if not file_path:
+                return
+
             # 先停止视频（如果正在播放）
             self._force_stop_video()
             # 再停止旧的图片提取线程
@@ -40,13 +47,6 @@ class MediaOpsMixin:
             # 禁用检测频率选项（图片检测不需要）
             self.freq_combo.setEnabled(False)
             self._set_freq_hint("仅视频")
-
-            file_path, _ = QFileDialog.getOpenFileName(
-                self, "选择图片", self._last_open_dir(),
-                "Image Files (*.bmp *.jpg *.png *.jpeg)"
-            )
-            if not file_path:
-                return
 
             # 扫描同文件夹下的所有图片
             import os
@@ -146,12 +146,7 @@ class MediaOpsMixin:
         # 第七步：停止视频线程 (❌ 修复：不存在 stop() 方法，只设置标志)
         try:
             if self.video_thread and self.video_thread.isRunning():
-                # ✅ 改为等待线程，最多等待3秒
-                if not self.video_thread.wait(3000):
-                    # 如果线程没有正常结束，强制终止
-                    print("[停止视频] 线程响应超时，强制终止")
-                    self.video_thread.terminate()
-                    self.video_thread.wait(1000)
+                self.video_thread.wait()
         except Exception as e:
             print(f"[停止视频] 停止线程时出错: {e}")
             import traceback
@@ -193,36 +188,11 @@ class MediaOpsMixin:
         if not hasattr(self, '_extract_thread') or self._extract_thread is None:
             return
 
-        try:
-            # 首先断开所有信号连接，防止已完成的线程向UI发送信号导致冲突
-            try:
-                self._extract_thread.params_only.disconnect()
-            except:
-                pass
-            try:
-                self._extract_thread.params_ready.disconnect()
-            except:
-                pass
-            try:
-                self._extract_thread.error_signal.disconnect()
-            except:
-                pass
-
-            # 等待线程完成（最多等待2秒）
-            if self._extract_thread.isRunning():
-                if not self._extract_thread.wait(2000):
-                    # 如果线程未正常完成，强制终止
-                    print("[提取线程清理] 线程响应超时，进行强制终止")
-                    self._extract_thread.terminate()
-                    self._extract_thread.wait(1000)
-        except Exception as e:
-            print(f"[提取线程清理] 错误: {e}")
-        finally:
-            self._extract_thread = None
-
-            # ━━━ 额外的安全措施：确保线程完全释放 ━━━
-            # 给系统一些时间来完全释放线程资源
-            QThread.msleep(100)
+        thread, self._extract_thread = self._extract_thread, None
+        thread.requestInterruption()
+        # 禁止在 ONNX 原生推理中强制销毁线程。退出后再复用同一个识别器。
+        thread.wait()
+        self.main_measure_btn.setEnabled(True)
 
     def _detect_image(self, file_path):
         """Phase-1: 在后台线程提取图像信息（不阻塞UI），填充框一参数。
@@ -234,7 +204,18 @@ class MediaOpsMixin:
         self._stop_extract_thread()
 
         # ── 关键重置：打开新图片时，必须清空上一张图的所有状态 ──
+        self._capture_params = {}
         self._image_measurement_active = False
+        self._last_ships_info = []
+        self._last_roi_results = []
+        self.ships_result_text.setPlainText("等待检测")
+        self._last_prompt_missing = []
+        self._cached_video_params = {}
+        self._target_mmsi = ''
+        for key, edit in self.manual_input_widgets.items():
+            if key not in self._manual_dirty_keys:
+                edit.clear()
+        self.manual_params = self.current_manual_params()
         self._ais_tracking_active = False   # 重置 AIS 锁定状态
         self.distance_m = 0                 # 清空全局距离，防止显示旧图数据
         self._extracted_params_cache = {}   # 清空参数合并缓存，防止旧参数残留
@@ -298,24 +279,25 @@ class MediaOpsMixin:
             self._auto_reference_image = None
             self._set_reference_panel_visible(False)
 
-        # 停止上一次可能残留的提取线程
-        if hasattr(self, '_extract_thread') and self._extract_thread and self._extract_thread.isRunning():
-            self._extract_thread.wait(500)
-
-        # 启动后台异步提取线程（两阶段：OCR先快速回报，YOLO后返回标注图）
-        # 如果当前已锁定 AIS 追踪，将距离传递给后台线程 (针对 Phase-2 快速重新同步)
-        ais_active = getattr(self, '_ais_tracking_active', False)
-        dist_m = self.distance_m if ais_active else None
-        self._extract_thread = ImageExtractThread(file_path, self.detector,
-                                                  self.enable_features, dist_m,
-                                                  distance_source='ais' if ais_active else None)
-        self._extract_thread.params_only.connect(self._on_ocr_params_only)   # Phase-1: OCR完成
-        self._extract_thread.params_ready.connect(self._on_image_params_ready)  # Phase-2: YOLO完成
+        self.main_measure_btn.setEnabled(False)
+        self._extract_thread = ImageExtractThread(file_path, self.detector)
+        self._extract_thread.params_only.connect(self._on_ocr_params_only)
         self._extract_thread.error_signal.connect(self._on_image_extract_error)
         self._extract_thread.start()
 
     def _on_ocr_params_only(self, ocr_params: dict):
-        """Phase-1 回调（OCR完成，~1-2s）：立即更新拍摄时间和相机参数，无需等待YOLO。"""
+        """仅接受当前图片线程的结果，切图前已排队的回调作废。"""
+        sender = self.sender()
+        if sender is not None and sender not in (self.video_thread, getattr(self, '_extract_thread', None)):
+            return
+        if not isinstance(sender, VideoProcessThread):
+            self.main_measure_btn.setEnabled(True)
+            for key, value in getattr(self, '_capture_params', {}).items():
+                if ocr_params.get(key) is None:
+                    ocr_params[key] = value
+            if not self.missing_solve_params(ocr_params):
+                ocr_params['valid'] = True
+                self.status_label.setText("参数提取完成，请确认距离后执行综合测量")
         # 1. 缓存提取出的参数包，以便手动模式关闭后恢复
         if not hasattr(self, '_extracted_params'): self._extracted_params = {}
         self._extracted_params.update(ocr_params)
@@ -343,54 +325,12 @@ class MediaOpsMixin:
                 self._compute_ais_and_detect(silent=True)
             else:
                 self._auto_update_ais_distance()
-        else:
-            # 缺参时保留「请手动输入」的提示，不要被进度文案盖掉
-            if not missing:
-                self.status_label.setText("OCR完成，YOLO检测中…")
-
-    def _on_image_params_ready(self, img_draw, ships_info, params):
-        """Phase-2 回调（YOLO完成）：显示标注图并更新全部参数。"""
-        self._extracted_params = params
-
-        # 姿态改正：把匹配上的特征点标到参考图与待测图上（双图流程）
-        self._update_reference_panel(img_draw, params)
-
-        # 显示带检测框的标注图
-        if img_draw is not None:
-            self.show_frame(img_draw)
-
-        # 更新框一各参数标签
-        self.update_camera_params(params)
-
-        # OCR 优先：Phase-2 仍然识别不到核心解算参数时，再次提示手动输入
-        missing = self._prompt_manual_input_if_needed(params)
-
-        # 时间戳：Phase-1 已经写过一遍，这里以最终 params 为准再覆盖一次
-        ts = params.get('timestamp') or params.get('timestamp_str') or params.get('capture_time') or ""
-        if not ts:
-            for key in ('datetime_str', 'osd_time', 'time_str'):
-                val = params.get(key, '')
-                if val:
-                    ts = val
-                    break
-        # 时间戳显示：只有不在手动模式下且解析到新时间时才更新显示
-        has_manual = hasattr(self, 'manual_override_checkbox') and self.manual_override_checkbox.isChecked()
-        if not (has_manual and self.manual_params.get('timestamp')):
-            if ts:
-                self.img_timestamp_label.setText(ts)
-            # 若 Phase-2 没识别到时间，则沿用 Phase-1 已经在 update_camera_params 中设置好的缓存值，不强制清空
-
-        # 更新状态（若 OCR 缺参，保留"请手动输入"的提示，不覆盖）
-        if not missing:
-            self.status_label.setText("✅ 图像框一提取完毕，请在框二计算AIS距离并执行检测。")
-
-        # 若先前已计算过AIS距离，自动触发Phase-2
-        if self.distance_m and self.distance_m > 0:
-            self.laser_distance_label.setText(self._format_distance(self.distance_m))
 
     def _on_image_extract_error(self, msg):
-        """Phase-1 提取失败的回调"""
-        self.status_label.setText("图像信息提取失败")
+        if self.sender() is not None and self.sender() is not self._extract_thread:
+            return
+        self.main_measure_btn.setEnabled(True)
+        self.status_label.setText(f"图像信息提取失败：{msg}")
 
     def _update_image_navigation_buttons(self):
         """更新图片导航按钮状态"""
@@ -458,64 +398,10 @@ class MediaOpsMixin:
             # 执行检测
             self._detect_image(file_path)
         elif ext in ('.mp4', '.avi', '.mov', '.mkv'):
-            # 视频文件 - 启用检测频率选项
-            self.freq_combo.setEnabled(True)
-            self._set_freq_hint("视频检测间隔")
-            self.camera_params["参数状态"].setText("--")
-            # 禁用图片导航按钮（视频模式下不允许切换图片）
-            self.prev_img_btn.setEnabled(False)
-            self.next_img_btn.setEnabled(False)
-
-            # 切换数据源 → 重置跟踪 + 打开视频模式的姿态参考帧策略
-            try:
-                self.detector.reset_tracking(new_session=True)
-            except Exception as exc:
-                print(f"重置跟踪状态失败: {exc}")
-            self._media_mode = 'video'
-            # 新的一段视频：作废上一段的"已播完"标记
-            self._video_session_ended = False
-            try:
-                self.detector.set_attitude_auto_reference(True)
-            except Exception as exc:
-                print(f"切换姿态参考帧策略失败: {exc}")
-
-            # 注入当前 AIS 读卡器和目标 MMSI
-            mmsi = self.ais_mmsi_edit.text().strip()
-            self.video_thread = VideoProcessThread(
-                file_path, self.detector, self.enable_features,
-                self.manual_params, self.detect_hz,
-                ais_reader=self._ais_reader,
-                target_mmsi=mmsi
-            )
-            self.video_thread.frame_signal.connect(self._on_video_frame)
-            self.video_thread.detect_signal.connect(self._on_video_detect)
-            self.video_thread.progress_signal.connect(self._on_video_progress)
-            self.video_thread.error_signal.connect(self._on_video_error)
-            self.video_thread.finished_signal.connect(self._on_video_finished)
-            self.video_thread.ocr_params_only_signal.connect(self._on_ocr_params_only) # 重要：连接 OCR 刷新信号
-            # 后台检测线程的结果信号：测量记录 / 误差面板 / 指标样本都靠它。
-            # 漏连会让"拖进来的视频"没有任何测量结果。
-            self.video_thread.async_results_signal.connect(self._on_async_results)
-
-            # 更新按钮状态
-            self.open_img_btn.setEnabled(False)
-            self.open_video_btn.setEnabled(False)
-            self.pause_video_btn.setEnabled(True)
-            self.stop_video_btn.setEnabled(True)
-            self.progress_bar.setVisible(True)
-            self.video_slider.setVisible(True)
-            self.video_time_label.setVisible(True)
-            self.video_slider.setValue(0)
-            self.video_time_label.setText("00:00 / 00:00")
-
-            # 启动线程
-            self.video_thread.start()
-            self.status_label.setText("播放中...")
+            self._start_video(file_path)
 
     def open_video(self):
         """打开视频并检测"""
-        self._force_stop_video()
-        self._stop_extract_thread()
         file_path, _ = QFileDialog.getOpenFileName(
             self, "选择视频", self._last_open_dir(),
             "Video Files (*.mp4 *.avi *.mov *.mkv)"
@@ -523,6 +409,22 @@ class MediaOpsMixin:
         if not file_path:
             return
 
+        self._force_stop_video()
+        self._stop_extract_thread()
+        self._start_video(file_path)
+
+    def _start_video(self, file_path):
+        self._capture_params = {}
+        self._invalidate_ais()
+        self._image_measurement_active = False
+        self._extracted_params_cache = {}
+        self._last_prompt_missing = []
+        self.img_timestamp_label.setText('--')
+        self.laser_distance_label.setText('--')
+        self.camera_params['参数状态'].setText('--')
+        for widget in self.manual_input_widgets.values():
+            widget.clear()
+        self._manual_dirty_keys.clear()
         # 启用检测频率选项（视频检测需要）
         self.freq_combo.setEnabled(True)
         self._set_freq_hint("视频检测间隔")
@@ -785,6 +687,8 @@ class MediaOpsMixin:
     def _on_async_results(self, ships_info, params, debug_info, frame_idx,
                           roi_results=None):
         """处理后台检测产生的数据结果，不涉及画面更新"""
+        if isinstance(self.sender(), VideoProcessThread) and self.sender() is not self.video_thread:
+            return
         if not self.video_thread or not self.video_thread.is_running:
             return
 
@@ -1194,10 +1098,7 @@ class MediaOpsMixin:
         if self.video_thread:
             try:
                 if self.video_thread.isRunning():
-                    # ✅ 修复：不存在 stop() 方法，直接等待
-                    if not self.video_thread.wait(3000):
-                        self.video_thread.terminate()
-                        self.video_thread.wait(1000)
+                    self.video_thread.wait()
             except Exception as e:
                 print(f"等待线程失败: {e}")
 
@@ -1748,9 +1649,7 @@ class MediaOpsMixin:
         path = getattr(self, 'current_image_path', None)
         if not path:
             return
-        dist = float(getattr(self, 'distance_m', 0) or 0)
-        source = 'ais' if getattr(self, '_ais_tracking_active', False) else None
         try:
-            self._detect_with_distance(path, dist, distance_source=source)
+            self._refresh_current_detection()
         except Exception as exc:
             print(f"[姿态] 重新检测失败: {exc}")

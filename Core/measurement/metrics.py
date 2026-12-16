@@ -352,7 +352,7 @@ class AccuracySummary:
 
     # 准确度（需要参考真值）
     mean_abs_error: Optional[float] = None      # 平均绝对误差 (m)
-    mean_rel_error: Optional[float] = None      # 平均相对误差
+    mean_rel_error: Optional[float] = None      # 平均绝对相对误差 (MAPE)
     rmse_abs_error: Optional[float] = None      # 均方根误差 (m)
     max_abs_error: Optional[float] = None       # 最大绝对误差 (m)
     max_rel_error: Optional[float] = None       # 最大相对误差
@@ -505,7 +505,9 @@ def summarize(samples: Sequence[Any]) -> AccuracySummary:
 
     summary.with_reference_count = len(abs_err)
     summary.mean_abs_error = _mean(abs_err)
-    summary.mean_rel_error = _mean(rel_err)
+    # Opposite signed errors must not cancel out in an accuracy score.
+    # Signed systematic error is reported separately as bias.
+    summary.mean_rel_error = _mean([abs(v) for v in rel_err])
     summary.rmse_abs_error = (
         math.sqrt(sum(v * v for v in abs_err) / len(abs_err)) if abs_err else None)
     summary.max_abs_error = max(abs_err) if abs_err else None
@@ -514,7 +516,7 @@ def summarize(samples: Sequence[Any]) -> AccuracySummary:
     summary.bias = _mean(_values(samples, 'abs_error'))
 
     summary.raw_mean_abs_error = _mean(raw_abs_err)
-    summary.raw_mean_rel_error = _mean(raw_rel_err)
+    summary.raw_mean_rel_error = _mean([abs(v) for v in raw_rel_err])
     summary.raw_rmse_abs_error = (
         math.sqrt(sum(v * v for v in raw_abs_err) / len(raw_abs_err))
         if raw_abs_err else None)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional
 
@@ -79,6 +80,20 @@ class AppPreferences:
         def _get(key: str, default: Any, caster):
             try:
                 raw = data.get(key, default)
+                if caster is bool:
+                    if isinstance(raw, bool):
+                        return raw
+                    if isinstance(raw, int) and raw in (0, 1):
+                        return bool(raw)
+                    if isinstance(raw, str):
+                        value = raw.strip().lower()
+                        if value in ('true', '1'):
+                            return True
+                        if value in ('false', '0'):
+                            return False
+                    return default
+                if caster is str:
+                    return raw if isinstance(raw, str) else default
                 return caster(raw)
             except Exception:
                 return default
@@ -135,14 +150,27 @@ class AppPreferences:
         :param path: 可选的自定义路径（测试用）
         """
         path = path or self.prefs_path()
+        temp_path = None
         try:
             folder = os.path.dirname(path)
             if folder:
                 os.makedirs(folder, exist_ok=True)
-            with open(path, 'w', encoding='utf-8') as fh:
-                json.dump(self.to_dict(), fh, ensure_ascii=False, indent=2)
+            # 同目录原子替换，避免保存失败时截断原配置。
+            with tempfile.NamedTemporaryFile(
+                    mode='w', encoding='utf-8', dir=folder or '.', delete=False) as fh:
+                temp_path = fh.name
+                json.dump(self.to_dict(), fh, ensure_ascii=False, indent=2,
+                          allow_nan=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temp_path, path)
             return True
         except Exception as exc:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
             print(f"[偏好] 保存失败: {exc}")
             return False
 

@@ -127,10 +127,15 @@ class UiBuildersMixin:
         'model_combo',
         'segmentation_model_combo',
         'freq_combo', 'db_source_type_combo',
+        'hardware_laser_interface_combo', 'hardware_ptz_interface_combo',
+        'hardware_camera_interface_combo', 'hardware_camera_id_combo',
+        'hardware_laser_baudrate_combo', 'hardware_ptz_baudrate_combo',
     )
     _UI_STATE_EDITS = (
         'ais_csv_edit', 'ais_mmsi_edit', 'db_mmsi_edit',
         'hardware_laser_port_edit', 'hardware_ptz_port_edit',
+        'hardware_laser_ip_edit', 'hardware_ptz_ip_edit', 'hardware_camera_ip_edit',
+        'hardware_laser_netport_edit', 'hardware_ptz_netport_edit',
     )
 
     #: 需要在界面重建后恢复取值数字的控件
@@ -172,6 +177,7 @@ class UiBuildersMixin:
         # 手动参数输入框的内容也保留
         manual = getattr(self, 'manual_input_widgets', None)
         if manual:
+            state['manual_dirty'] = set(self._manual_dirty_keys)
             state['manual_inputs'] = {
                 k: (v.text() if hasattr(v, 'text') else '')
                 for k, v in manual.items()
@@ -233,6 +239,8 @@ class UiBuildersMixin:
 
         manual = getattr(self, 'manual_input_widgets', None)
         if manual and state.get('manual_inputs'):
+            self._manual_dirty_keys = set(state.get('manual_dirty', ()))
+            self._on_manual_override_toggled(self.manual_override_checkbox.isChecked())
             for k, v in state['manual_inputs'].items():
                 w = manual.get(k)
                 if w is not None and hasattr(w, 'setText'):
@@ -283,6 +291,9 @@ class UiBuildersMixin:
                 self._on_hardware_enable_changed(
                     2 if enable_cb.isChecked() else 0)
                 self._on_hardware_checkbox_changed()
+                self._on_laser_interface_changed(self.hardware_laser_interface_combo.currentText())
+                self._on_ptz_interface_changed(self.hardware_ptz_interface_combo.currentText())
+                self._on_camera_interface_changed(self.hardware_camera_interface_combo.currentText())
         except Exception:
             pass
 
@@ -309,8 +320,7 @@ class UiBuildersMixin:
             return
         data = combo.itemData(idx)
         if data and getattr(self, 'current_model_path', None) != data:
-            self.current_model_path = data
-            detector.load_model(data)
+            self._on_model_changed(idx)
 
     def _on_ui_scale_changed(self, scale: Optional[float] = None) -> None:
         """用户拖动缩放滑块 → 重建界面并重刷字体与样式表
@@ -367,6 +377,7 @@ class UiBuildersMixin:
             except Exception:
                 pass
 
+        self._rebuilding_ui = True
         try:
             # 先摘掉检测器上的回调：旧的预警面板马上要被销毁，
             # 不摘的话这中间若触发一次回调就会打到已析构的 Qt 对象上。
@@ -422,6 +433,8 @@ class UiBuildersMixin:
             import traceback
             traceback.print_exc()
 
+        finally:
+            self._rebuilding_ui = False
         self.updateGeometry()
 
     def _create_left_panel(self):
@@ -1148,6 +1161,7 @@ class UiBuildersMixin:
 
             # 2. 清空内部手动参数缓存，并同步到视频线程
             self.manual_params = {}
+            self._manual_dirty_keys.clear()
             if hasattr(self, 'video_thread') and self.video_thread:
                 self.video_thread.update_manual_params({})
 
@@ -1178,9 +1192,18 @@ class UiBuildersMixin:
         thread = getattr(self, 'video_thread', None)
         if thread:
             try:
-                thread.update_manual_params(m_params)
+                thread.update_manual_params(self._edited_params(m_params))
             except Exception:
                 pass
+
+    def _edited_params(self, params):
+        # OCR 自动回填的字段只供查看，不得因用户改了另一个值而被锁定。
+        keys = set(self._manual_dirty_keys)
+        for field, aliases in (('pan_deg', ['tilt_deg']), ('resolution', ['W_img', 'H_img']),
+                               ('zoom_ratio', ['zoom_current', 'zoom_max'])):
+            if field in keys:
+                keys.update(aliases)
+        return {k: v for k, v in params.items() if k in keys}
 
     def _parse_manual_widgets(self) -> Dict:
         """
@@ -1232,6 +1255,12 @@ class UiBuildersMixin:
                     m_params[k] = float(val)
                 except:
                     pass
+        for key, value in self._edited_params(m_params).items():
+            if isinstance(value, (int, float)) and not np.isfinite(value):
+                raise ValueError('输入参数必须为有限数字')
+            if value is not None and key in ('laser_distance', 'f_mm', 'fov_w_deg', 'W_img', 'H_img', 'zoom_ratio'):
+                if value <= 0 or (key == 'fov_w_deg' and value >= 180):
+                    raise ValueError('距离、焦距、倍率和分辨率必须为正，视场角应在 0 到 180 度之间')
         return m_params
 
     def current_manual_params(self) -> Dict:
@@ -1260,7 +1289,7 @@ class UiBuildersMixin:
             # 1. 更新内部手动参数缓存
             self.manual_params = m_params
             if hasattr(self, 'video_thread') and self.video_thread:
-                self.video_thread.manual_params = m_params
+                self.video_thread.update_manual_params(self._edited_params(m_params))
 
             # 将手动参数与当前提取的参数合并，构建完整的“虚假”参数包
             fake_params = (getattr(self, '_extracted_params', {}) or {}).copy()
@@ -1271,34 +1300,14 @@ class UiBuildersMixin:
             # 2. 手动执行主UI参数显示更新
             self.update_camera_params(fake_params)
 
-            # 3. 核心联动：如果当前已经有检测结果，利用新参数【原地重算】高度
-            #    （最近一次检测结果统一存在 _last_ships_info，
-            #      原来读的是不存在的 self.ships_info → 这段永远不执行）
-            last_ships = getattr(self, '_last_ships_info', None) or []
-            if last_ships:
-                # 获取最新的合并参数（包含手动覆盖）
-                current_p = self.detector.params.copy()
-                current_p.update(fake_params)
-
-                # 更新探测器内部参数，确保后续计算准确
-                self.detector.update_params(current_p)
-
-                # 遍历所有船舶执行重算
-                for ship in last_ships:
-                    # 调用探测器重新计算该船舶的高度（不重新检测框，只重算数）
-                    self.detector.calculate_ship_height(ship)
-
-                # 立即刷新下方结果面板
-                self.update_ships_info(last_ships,
-                                       getattr(self, '_last_roi_results', None))
-
-                # 加入到测量历史中，让手动改正的结果也能保存和看到
-                self._add_measurement_record(last_ships, self.detector.params)
-                print(f"[测量记录] 已记录手动修改后的最新结果。")
-
-            # 4. 如果涉及时间变化，由于时间会改变距离，距离会改变高度，触发AIS重算链条
-            if 'timestamp' in m_params:
+            if 'timestamp' in self._manual_dirty_keys:
+                self.img_timestamp_label.setText(m_params.get('timestamp') or '--')
                 self._auto_update_ais_distance()
+            # 和综合测量走同一条链路，避免沿用上一次的距离、改正量和预警。
+            if getattr(self, '_image_measurement_active', False):
+                self._refresh_current_detection()
+            elif self.video_thread and self.video_thread.isRunning():
+                self.video_thread.request_detect()
 
             # 5. 按钮成功的视觉反馈
             if hasattr(self, 'apply_manual_button'):
@@ -1525,7 +1534,7 @@ class UiBuildersMixin:
         config_layout.addWidget(camera_config_label, 2, 0)
 
         self.hardware_camera_interface_combo = QComboBox()
-        self.hardware_camera_interface_combo.addItems(["GigE", "USB", "模拟"])
+        self.hardware_camera_interface_combo.addItems(["USB", "GigE", "模拟"])
         self.hardware_camera_interface_combo.setFixedWidth(scale_px(100))
         config_layout.addWidget(self.hardware_camera_interface_combo, 2, 1)
 
@@ -1538,8 +1547,13 @@ class UiBuildersMixin:
         self.hardware_camera_id_combo = QComboBox()
         self.hardware_camera_id_combo.addItems(["0", "1", "2", "3"])
         self.hardware_camera_id_combo.setFixedWidth(scale_px(80))
-        self.hardware_camera_id_combo.hide()
+        self.hardware_camera_id_combo.setToolTip("USB 相机设备编号")
         config_layout.addWidget(self.hardware_camera_id_combo, 2, 2)
+
+        self.hardware_capture_btn = QPushButton("采集图片")
+        self.hardware_capture_btn.setEnabled(False)
+        self.hardware_capture_btn.clicked.connect(self._capture_camera_image)
+        config_layout.addWidget(self.hardware_capture_btn, 2, 3)
 
         # 连接按钮
         self.hardware_connect_btn = QPushButton("连接硬件")
